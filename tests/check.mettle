@@ -1,0 +1,87 @@
+// Checks for the sand world.
+//   1. sand and water are never lost or made: a world with only those keeps its counts
+//   2. one core and all cores give the same world, step for step, on the demo scene
+//   3. sand ends up below water, and oil above it
+import "std/io";
+import "../src/world.mettle";
+import "../src/scene.mettle";
+
+var g_fail: int32 = 0;
+
+fn fail(what: string) {
+  println("FAIL: {what}");
+  g_fail = g_fail + 1;
+}
+
+fn conservation() {
+  var wd: SandWorld* = sand_world_new(300, 200);
+  for k in 0..40 {
+    sand_paint(wd, 20 + k * 6, 30, 8, SAND_SAND, 500, (uint32)k);
+    sand_paint(wd, 20 + k * 6, 80, 8, SAND_WATER, 500, (uint32)(k + 100));
+  }
+  var sand0: int64 = sand_count(wd, SAND_SAND);
+  var water0: int64 = sand_count(wd, SAND_WATER);
+  for i in 0..1500 { sand_step(wd); }
+  var sand1: int64 = sand_count(wd, SAND_SAND);
+  var water1: int64 = sand_count(wd, SAND_WATER);
+  if (sand0 != sand1) { fail("sand {sand0} -> {sand1}"); }
+  if (water0 != water1) { fail("water {water0} -> {water1}"); }
+  println("conservation: {sand1} sand, {water1} water after 1500 steps");
+  sand_world_free(wd);
+}
+
+fn same_on_all_cores() {
+  var a: SandWorld* = sand_world_new(512, 320);
+  var b: SandWorld* = sand_world_new(512, 320);
+  sand_scene_demo(a);
+  sand_scene_demo(b);
+  a->serial = true;
+  var n: int64 = 512 * 320;
+  for i in 0..1200 {
+    sand_scene_events(a, i); sand_step(a);
+    sand_scene_events(b, i); sand_step(b);
+    if (i % 100 == 99) {
+      for j in 0..n {
+        if (a->cells[j] != b->cells[j]) { fail("one core and all cores differ at step {i}"); return; }
+      }
+    }
+  }
+  println("one core and all cores agree for 1200 steps of the demo");
+  sand_world_free(a);
+  sand_world_free(b);
+}
+
+// a column with oil, then sand, then water poured in: after settling, sand at
+// the bottom, water above it, oil on top
+fn layers() {
+  var wd: SandWorld* = sand_world_new(64, 128);
+  for y in 0..128 { sand_set(wd, 0, y, sand_make(SAND_STONE, 1)); sand_set(wd, 63, y, sand_make(SAND_STONE, 2)); }
+  for y in 10..30 { for x in 1..63 { sand_set(wd, x, y, sand_make(SAND_OIL, (uint32)(x * y))); } }
+  for y in 30..50 { for x in 1..63 { sand_set(wd, x, y, sand_make(SAND_SAND, (uint32)(x * y + 7))); } }
+  for y in 50..70 { for x in 1..63 { sand_set(wd, x, y, sand_make(SAND_WATER, (uint32)(x * y + 9))); } }
+  for i in 0..3000 { sand_step(wd); }
+  // the lowest row of each material, from the bottom up
+  var top_sand: int32 = 128; var top_water: int32 = 128; var top_oil: int32 = 128;
+  var low_water: int32 = 0; var low_oil: int32 = 0;
+  for y in 0..128 {
+    for x in 1..63 {
+      var m: uint32 = sand_mat(sand_get(wd, x, y));
+      if (m == SAND_SAND && y < top_sand) { top_sand = y; }
+      if (m == SAND_WATER) { if (y < top_water) { top_water = y; } if (y > low_water) { low_water = y; } }
+      if (m == SAND_OIL) { if (y < top_oil) { top_oil = y; } if (y > low_oil) { low_oil = y; } }
+    }
+  }
+  if (low_water > top_sand) { fail("water below sand: water down to row {low_water}, sand from row {top_sand}"); }
+  if (low_oil > top_water) { fail("oil below water: oil down to row {low_oil}, water from row {top_water}"); }
+  println("layers: oil rows {top_oil}..{low_oil}, water from {top_water}, sand from {top_sand}");
+  sand_world_free(wd);
+}
+
+fn main() -> int32 {
+  conservation();
+  same_on_all_cores();
+  layers();
+  if (g_fail > 0) { println("{g_fail} checks failed"); return 1; }
+  println("all checks passed");
+  return 0;
+}

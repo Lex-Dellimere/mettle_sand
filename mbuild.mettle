@@ -1,0 +1,15 @@
+// mettle_sand: a falling sand world on the CPU, drawn in a window with no GPU.
+import "mbuild/api";
+
+fn project() {
+  mb_package("mettle_sand", "0.1.0");
+  mb_meta("description", "A falling sand world on every CPU core, in pure Mettle");
+  mb_meta("license", "Apache-2.0");
+  mb_bin("sand", "src/main.mettle");
+  mb_bin("check", "tests/check.mettle");
+  mb_agents(false);
+}
+
+fn deps() {
+  mb_dep("window", "0.1.0");
+}

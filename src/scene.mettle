@@ -1,0 +1,84 @@
+// A demo scene: stone ledges with sand pouring over them, a basin of water
+// with oil on top and plants at its edge, a wooden tower, and a lava pool
+// behind a stone wall. scene_events runs taps and opens the wall over time.
+import "world.mettle";
+
+fn fx(wd: SandWorld*, f: float32) -> int32 { return (int32)(f * (float32)wd->w); }
+fn fy(wd: SandWorld*, f: float32) -> int32 { return (int32)(f * (float32)wd->h); }
+
+fn rect(wd: SandWorld*, x0: int32, y0: int32, x1: int32, y1: int32, m: uint32, seed: uint32) {
+  var s: uint32 = seed;
+  for y in y0..y1 {
+    for x in x0..x1 {
+      s = s * (uint32)1664525 + (uint32)1013904223;
+      sand_set(wd, x, y, sand_make(m, s));
+    }
+  }
+}
+
+// a sloped ledge of stone from (x0, y0) to (x1, y1), t cells thick
+fn ledge(wd: SandWorld*, x0: int32, y0: int32, x1: int32, y1: int32, t: int32, seed: uint32) {
+  var n: int32 = x1 - x0;
+  if (n < 0) { n = -n; }
+  for i in 0..n + 1 {
+    var x: int32 = x0 + (x1 - x0) * i / n;
+    var y: int32 = y0 + (y1 - y0) * i / n;
+    rect(wd, x, y, x + 1, y + t, SAND_STONE, seed + (uint32)i);
+  }
+}
+
+export fn sand_scene_demo(wd: SandWorld*) {
+  var w: int32 = wd->w;
+  var h: int32 = wd->h;
+  // ground
+  rect(wd, 0, h - fy(wd, 0.03), w, h, SAND_STONE, 1);
+  // two ledges near the top for the sand to run down
+  ledge(wd, fx(wd, 0.10), fy(wd, 0.14), fx(wd, 0.25), fy(wd, 0.34), 3, 2);
+  ledge(wd, fx(wd, 0.40), fy(wd, 0.34), fx(wd, 0.28), fy(wd, 0.52), 3, 3);
+  // the basin: a stone bowl with water, oil on top, plants on its left lip
+  var bx0: int32 = fx(wd, 0.36); var bx1: int32 = fx(wd, 0.66);
+  var by0: int32 = fy(wd, 0.62); var by1: int32 = h - fy(wd, 0.03);
+  rect(wd, bx0 - 4, by0, bx0, by1, SAND_STONE, 4);
+  rect(wd, bx1, by0, bx1 + 4, by1, SAND_STONE, 5);
+  rect(wd, bx0, by0 + fy(wd, 0.08), bx1, by1, SAND_WATER, 6);
+  rect(wd, bx0, by0 + fy(wd, 0.05), bx1, by0 + fy(wd, 0.08), SAND_OIL, 7);
+  // plant seeds on the floor of the basin, to grow up through the water
+  for k in 0..6 {
+    var px: int32 = bx0 + 8 + k * (bx1 - bx0 - 16) / 5;
+    rect(wd, px - 2, by1 - 2, px + 2, by1, SAND_PLANT, (uint32)(8 + k));
+  }
+  // the tower on the left: wooden floors and posts
+  var tx0: int32 = fx(wd, 0.07); var tx1: int32 = fx(wd, 0.22);
+  for k in 0..4 {
+    var yy: int32 = by1 - (k + 1) * fy(wd, 0.07);
+    rect(wd, tx0, yy, tx1, yy + 3, SAND_WOOD, (uint32)(10 + k));
+  }
+  rect(wd, tx0, by1 - 4 * fy(wd, 0.07), tx0 + 3, by1, SAND_WOOD, 20);
+  rect(wd, tx1 - 3, by1 - 4 * fy(wd, 0.07), tx1, by1, SAND_WOOD, 21);
+  // lava on the right, held back by a stone wall
+  var lx0: int32 = fx(wd, 0.80);
+  rect(wd, lx0 - 5, fy(wd, 0.55), lx0, by1, SAND_STONE, 30);
+  rect(wd, lx0, fy(wd, 0.70), w, by1, SAND_LAVA, 31);
+}
+
+// Taps and events over time: sand pours onto the ledges, water fills the
+// basin, the tower is set alight, and the wall in front of the lava opens.
+export fn sand_scene_events(wd: SandWorld*, step: int32) {
+  var seed: uint32 = (uint32)step * (uint32)2654435761;
+  if (step < 900) {
+    sand_paint(wd, fx(wd, 0.14), fy(wd, 0.04), 4, SAND_SAND, 500, seed);
+  }
+  if (step > 200 && step < 1300) {
+    sand_paint(wd, fx(wd, 0.55), fy(wd, 0.05), 3, SAND_WATER, 600, seed + (uint32)1);
+  }
+  if (step == 400) {
+    sand_paint(wd, fx(wd, 0.145), wd->h - fy(wd, 0.06), 4, SAND_FIRE, 1024, seed + (uint32)2);
+  }
+  if (step == 650) {
+    // open the wall in front of the lava
+    var lx0: int32 = fx(wd, 0.80);
+    for y in fy(wd, 0.70)..wd->h - fy(wd, 0.03) {
+      for x in lx0 - 5..lx0 { sand_set(wd, x, y, SAND_EMPTY); }
+    }
+  }
+}
