@@ -3,6 +3,7 @@
 //   2. one core and all cores give the same world, step for step, on the demo scene
 //   3. sand ends up below water, and oil above it
 import "std/io";
+import "std/mem";
 import "../src/world.mettle";
 import "../src/scene.mettle";
 
@@ -77,7 +78,92 @@ fn layers() {
   sand_world_free(wd);
 }
 
+// While sand pours, every grain with empty space under it must move in the
+// next three steps: one that stays put with the space under it still empty
+// is stuck in the air.
+// How often a grain over empty space waits a step while sand pours. A few
+// waits are right (a neighbour slid into the gap first); a falling stream
+// should not wait at every chunk edge.
+fn waits_while_pouring() -> int32 {
+  var wd: SandWorld* = sand_world_new(640, 360);
+  var before: uint32* = (uint32*)malloc(640 * 360 * 4);
+  var waits: int32 = 0;
+  var falling: int32 = 0;
+  for i in 0..3000 {
+    var x: int32 = 40 + (i * 37) % 560;
+    sand_paint(wd, x, 30 + (i * 13) % 200, 10, SAND_SAND, 700, (uint32)i * (uint32)7919);
+    if (i % 50 == 49) { memcpy((rawptr)before, (rawptr)wd->cells, 640 * 360 * 4); }
+    sand_step(wd);
+    if (i % 50 != 49) { continue; }
+    for y in 0..359 {
+      for x2 in 0..640 {
+        var j: int64 = (int64)y * 640 + (int64)x2;
+        if (sand_mat(before[j]) != SAND_SAND || sand_mat(before[j + 640]) != SAND_EMPTY) { continue; }
+        falling = falling + 1;
+        if (wd->cells[j] == before[j]) { waits = waits + 1; }
+      }
+    }
+  }
+  println("while pouring: {waits} of {falling} grains over empty space waited a step");
+  free((rawptr)before);
+  sand_world_free(wd);
+  return waits;
+}
+
+fn stuck_while_pouring() {
+  var wd: SandWorld* = sand_world_new(640, 360);
+  var before: uint32* = (uint32*)malloc(640 * 360 * 4);
+  var stuck: int32 = 0;
+  var worst_step: int32 = -1;
+  for i in 0..3000 {
+    var x: int32 = 40 + (i * 37) % 560;
+    sand_paint(wd, x, 30 + (i * 13) % 200, 10, SAND_SAND, 700, (uint32)i * (uint32)7919);
+    if (i % 50 == 49) {
+      memcpy((rawptr)before, (rawptr)wd->cells, 640 * 360 * 4);
+      sand_step(wd); sand_step(wd); sand_step(wd);
+      for y in 0..359 {
+        for x2 in 0..640 {
+          var j: int64 = (int64)y * 640 + (int64)x2;
+          var was: uint32 = before[j];
+          if (sand_mat(was) != SAND_SAND || sand_mat(before[j + 640]) != SAND_EMPTY) { continue; }
+          if (wd->cells[j] == was && sand_mat(wd->cells[j + 640]) == SAND_EMPTY) { stuck = stuck + 1; worst_step = i; }
+        }
+      }
+    } else {
+      sand_step(wd);
+    }
+  }
+  if (stuck > 0) { fail("{stuck} grains stayed still over empty space for three steps while pouring (last at step {worst_step})"); }
+  else { println("while pouring: every grain over empty space moved"); }
+  free((rawptr)before);
+  sand_world_free(wd);
+}
+
+// Pour sand in mid-air over a long run, the way a mouse does, then let it
+// settle: no grain may be left hanging with empty space under it.
+fn nothing_hangs() {
+  var wd: SandWorld* = sand_world_new(640, 360);
+  for i in 0..3000 {
+    var x: int32 = 40 + (i * 37) % 560;
+    sand_paint(wd, x, 30 + (i * 13) % 200, 10, SAND_SAND, 700, (uint32)i * (uint32)7919);
+    sand_step(wd);
+  }
+  for i in 0..1500 { sand_step(wd); }
+  var hanging: int32 = 0;
+  for y in 0..359 {
+    for x in 0..640 {
+      if (sand_mat(sand_get(wd, x, y)) == SAND_SAND && sand_mat(sand_get(wd, x, y + 1)) == SAND_EMPTY) { hanging = hanging + 1; }
+    }
+  }
+  if (hanging > 0) { fail("{hanging} grains of sand hang in the air after settling"); }
+  else { println("nothing hangs: every grain rests on something after 4500 steps"); }
+  sand_world_free(wd);
+}
+
 fn main() -> int32 {
+  waits_while_pouring();
+  stuck_while_pouring();
+  nothing_hangs();
   conservation();
   same_on_all_cores();
   layers();

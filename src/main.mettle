@@ -4,7 +4,8 @@
 //   sand --size 1920x1080 --scale 1
 //   sand --demo                  start with the demo scene instead of an empty world
 //   sand --headless out.ppm --demo --steps 900 [--record DIR]
-//   sand --bench 600             time steps on one core and on all of them
+//   sand --bench 600 [--rain]    time steps on one core and on all of them,
+//                                on the demo scene or on a world full of falling sand
 //
 // Keys: 1..9 and 0 pick a material, the wheel or [ ] sizes the brush, left
 // button paints, right button erases, Space pauses, C clears, D reloads the
@@ -48,21 +49,31 @@ fn fixed1(v: float64) -> string {
 
 // Time `steps` steps of the demo on one core, then the same on all cores, and
 // check both give the same world.
-fn bench(w: int32, h: int32, steps: int32) -> int32 {
+// rain: the top two thirds of the world full of sand, half the cells filled, all falling
+fn fill_rain(wd: SandWorld*) {
+  var s: uint32 = 12345;
+  for y in 0..wd->h * 2 / 3 {
+    for x in 0..wd->w {
+      s = s * (uint32)1664525 + (uint32)1013904223;
+      if ((s >> 24) < (uint32)128) { sand_set(wd, x, y, sand_make(SAND_SAND, s)); }
+    }
+  }
+}
+
+fn bench(w: int32, h: int32, steps: int32, rain: bool) -> int32 {
   var a: SandWorld* = sand_world_new(w, h);
   var b: SandWorld* = sand_world_new(w, h);
-  sand_scene_demo(a);
-  sand_scene_demo(b);
+  if (rain) { fill_rain(a); fill_rain(b); } else { sand_scene_demo(a); sand_scene_demo(b); }
   a->serial = true;
   var t0: float64 = now_ms();
-  for i in 0..steps { sand_scene_events(a, i); sand_step(a); }
+  for i in 0..steps { if (!rain) { sand_scene_events(a, i); } sand_step(a); }
   var t1: float64 = now_ms();
-  for i in 0..steps { sand_scene_events(b, i); sand_step(b); }
+  for i in 0..steps { if (!rain) { sand_scene_events(b, i); } sand_step(b); }
   var t2: float64 = now_ms();
   var same: bool = true;
   var n: int64 = (int64)w * (int64)h;
   for i in 0..n { if (a->cells[i] != b->cells[i]) { same = false; break; } }
-  println("{w}x{h}, {steps} steps of the demo scene");
+  if (rain) { println("{w}x{h}, {steps} steps of sand rain"); } else { println("{w}x{h}, {steps} steps of the demo scene"); }
   println("  one core:   {fixed1((t1 - t0) / (float64)steps)} ms a step");
   println("  {parallel_threads()} threads: {fixed1((t2 - t1) / (float64)steps)} ms a step");
   sand_world_free(a);
@@ -176,6 +187,7 @@ fn main(argc: int32, argv: cstring*) -> int32 {
   var every: int32 = 2;
   var bench_steps: int32 = 0;
   var seconds: int32 = 0;
+  var rain: bool = false;
   var a: int32 = 1;
   while (a < argc) {
     var arg: string = str_from_cstr(argv[a]);
@@ -189,13 +201,14 @@ fn main(argc: int32, argv: cstring*) -> int32 {
     else if (arg == "--bench" && more) { bench_steps = parse_int(argv[a + 1]); a += 1; }
     else if (arg == "--seconds" && more) { seconds = parse_int(argv[a + 1]); a += 1; }
     else if (arg == "--demo") { empty = false; }
+    else if (arg == "--rain") { rain = true; }
     a += 1;
   }
   if (w < 64) { w = 64; }
   if (h < 64) { h = 64; }
   if (scale < 1) { scale = 1; }
   if (every < 1) { every = 1; }
-  if (bench_steps > 0) { return bench(w, h, bench_steps); }
+  if (bench_steps > 0) { return bench(w, h, bench_steps, rain); }
   if (out.length > (uint64)0) { return headless(w, h, scale, out, steps, record, every, empty); }
 
   var wd: SandWorld* = sand_world_new(w, h);

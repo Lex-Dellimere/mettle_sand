@@ -57,6 +57,7 @@ struct SandJob {
   next: uint8*;
   list: int32*;
   step: uint32;
+  py: int32;          // 0 when this pass runs the even rows of chunks, 1 for the odd rows
 }
 
 // ---------------------------------------------------------------- cells
@@ -246,8 +247,27 @@ fn put(wd: SandJob*, x: int32, y: int32, c: uint32) {
 // MAX_FALL, through empty cells. When they land they stop, then slide.
 const MAX_FALL: uint32 = 6;
 
-fn fall(wd: SandJob*, x: int32, y: int32, s: uint32*) -> bool {
+// True when (x, y) is in a chunk that runs later in this step: an odd row of
+// chunks while this pass runs an even row.
+fn later(wd: SandJob*, y: int32) -> bool {
+  return wd->py == 0 && ((y / SAND_CHUNK) & 1) == 1;
+}
+
+fn fall(wd: SandJob*, x: int32, y: int32, s: uint32*, depth: int32) -> bool {
   var i: int64 = idx(wd, x, y);
+  // The cell below may hold a grain that has not had its turn this step,
+  // because its chunk runs later. Let it go first, so a falling stream does
+  // not stop at the edge of every other row of chunks. Nothing else runs in
+  // that chunk during this pass, so this is safe a few cells deep.
+  if (depth < 6 && y + 1 < wd->h && later(wd, y + 1)) {
+    var j: int64 = idx(wd, x, y + 1);
+    var b: uint32 = wd->cells[j];
+    var bm: uint32 = sand_mat(b);
+    if ((bm == SAND_SAND || bm == SAND_WATER || bm == SAND_OIL) && !done(wd, b)) {
+      update_cell(wd, x, y + 1, s, depth + 1);
+      if (wd->cells[j] == b) { wd->cells[j] = stamped(wd, b); }   // it had its turn: not again in its own chunk
+    }
+  }
   var c: uint32 = wd->cells[i];
   var v: uint32 = sand_life(c) + (uint32)1;
   if (v > MAX_FALL) { v = MAX_FALL; }
@@ -270,8 +290,8 @@ fn fall(wd: SandJob*, x: int32, y: int32, s: uint32*) -> bool {
 }
 
 // A liquid falls, then runs sideways up to `spread` cells.
-fn flow(wd: SandJob*, x: int32, y: int32, spread: int32, s: uint32*) {
-  if (fall(wd, x, y, s)) { return; }
+fn flow(wd: SandJob*, x: int32, y: int32, spread: int32, s: uint32*, depth: int32) {
+  if (fall(wd, x, y, s, depth)) { return; }
   var d: int32 = 1;
   if ((rnd(s) & (uint32)1) == (uint32)0) { d = -1; }
   var me: uint32 = sand_mat(wd->cells[idx(wd, x, y)]);
@@ -371,7 +391,7 @@ fn lava(wd: SandJob*, x: int32, y: int32, s: uint32*) {
     if (n == SAND_EMPTY && chance(s, 6)) { put(wd, nx, ny, sand_make(SAND_SMOKE, rnd(s))); }
   }
   touch(wd, x, y);                                // lava glows: keep its chunk awake
-  if (chance(s, 300)) { flow(wd, x, y, 1, s); }
+  if (chance(s, 300)) { flow(wd, x, y, 1, s, 6); }
 }
 
 // Plants grow into water next to them.
@@ -385,14 +405,14 @@ fn plant(wd: SandJob*, x: int32, y: int32, s: uint32*) {
   }
 }
 
-fn update_cell(wd: SandJob*, x: int32, y: int32, s: uint32*) {
+fn update_cell(wd: SandJob*, x: int32, y: int32, s: uint32*, depth: int32) {
   var c: uint32 = wd->cells[idx(wd, x, y)];
   var m: uint32 = sand_mat(c);
   if (m == SAND_EMPTY || m == SAND_STONE || m == SAND_WOOD) { return; }
   if (done(wd, c)) { return; }
-  if (m == SAND_SAND) { fall(wd, x, y, s); }
-  else if (m == SAND_WATER) { flow(wd, x, y, 5, s); }
-  else if (m == SAND_OIL) { flow(wd, x, y, 3, s); }
+  if (m == SAND_SAND) { fall(wd, x, y, s, depth); }
+  else if (m == SAND_WATER) { flow(wd, x, y, 5, s, depth); }
+  else if (m == SAND_OIL) { flow(wd, x, y, 3, s, depth); }
   else if (m == SAND_FIRE) { fire(wd, x, y, c, s); }
   else if (m == SAND_SMOKE || m == SAND_STEAM) { vapour(wd, x, y, c, s); }
   else if (m == SAND_LAVA) { lava(wd, x, y, s); }
@@ -414,10 +434,10 @@ fn update_chunk(wd: SandJob*, ci: int32) {
   var y: int32 = y1 - 1;
   while (y >= y0) {
     if (((wd->step + (uint32)y) & (uint32)1) == (uint32)0) {
-      for x in x0..x1 { update_cell(wd, x, y, &s); }
+      for x in x0..x1 { update_cell(wd, x, y, &s, 0); }
     } else {
       var x: int32 = x1 - 1;
-      while (x >= x0) { update_cell(wd, x, y, &s); x = x - 1; }
+      while (x >= x0) { update_cell(wd, x, y, &s, 0); x = x - 1; }
     }
     y = y - 1;
   }
@@ -456,7 +476,7 @@ export fn sand_step(wd: SandWorld*) {
     var job: SandJob* = new SandJob;
     job->w = wd->w; job->h = wd->h; job->cells = wd->cells;
     job->cw = wd->cw; job->ch = wd->ch; job->next = wd->next;
-    job->list = wd->list; job->step = wd->step;
+    job->list = wd->list; job->step = wd->step; job->py = py;
     if (wd->serial) {
       pass_body((rawptr)job, 0, (int64)wd->nlist);
     } else {
