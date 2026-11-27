@@ -1,15 +1,14 @@
-// Falling sand on every CPU core, shown with window_blit: no GPU.
+// falling sand on every core, drawn with window_blit
 //
-//   sand                         a 640x360 world, each cell 2x2 pixels
+//   sand                          640x360, each cell 2x2 pixels
 //   sand --size 1920x1080 --scale 1
-//   sand --demo                  start with the demo scene instead of an empty world
+//   sand --demo                   start from the demo scene
 //   sand --headless out.ppm --demo --steps 900 [--record DIR]
-//   sand --bench 600 [--rain]    time steps on one core and on all of them,
-//                                on the demo scene or on a world full of falling sand
+//   sand --bench 600 [--rain]     one core against all cores
 //
-// Keys: 1..9 and 0 pick a material, the wheel or [ ] sizes the brush, left
-// button paints, right button erases, Space pauses, C clears, D reloads the
-// demo, Escape quits.
+// keys: 1..9 and 0 pick a material, wheel or [ ] sizes the brush, left paints,
+// right erases, Space pauses, C clears, D loads the demo, Escape quits.
+
 import "std/io";
 import "std/mem";
 import "std/conv";
@@ -19,168 +18,277 @@ import "world.mettle";
 import "draw.mettle";
 import "scene.mettle";
 
-fn parse_int(c: cstring) -> int32 {
+struct Cursor {
+  x: int32;
+  y: int32;
+  m: uint32;
+  r: int32;
+}
+
+// reads digits from c at *i
+fn digits(c: cstring, i: int32*) -> int32 {
   var v: int32 = 0;
-  var i: int32 = 0;
-  while (c[i] >= (uint8)48 && c[i] <= (uint8)57) { v = v * 10 + (int32)(c[i] - (uint8)48); i += 1; }
+  while (c[*i] >= (uint8)48 && c[*i] <= (uint8)57) {
+    v = v * 10 + (int32)(c[*i] - (uint8)48);
+    *i = *i + 1;
+  }
   return v;
 }
 
-// "WxH" into w and h
-fn parse_size(c: cstring, w: int32*, h: int32*) {
-  var v: int32 = 0;
+fn parse_int(c: cstring) -> int32 {
   var i: int32 = 0;
-  while (c[i] >= (uint8)48 && c[i] <= (uint8)57) { v = v * 10 + (int32)(c[i] - (uint8)48); i += 1; }
-  *w = v;
-  if (c[i] == (uint8)120) {                 // 'x'
+  return digits(c, &i);
+}
+
+// "WxH"
+fn parse_size(c: cstring, w: int32*, h: int32*) {
+  var i: int32 = 0;
+  *w = digits(c, &i);
+  if (c[i] == (uint8)120) {
     i += 1;
-    v = 0;
-    while (c[i] >= (uint8)48 && c[i] <= (uint8)57) { v = v * 10 + (int32)(c[i] - (uint8)48); i += 1; }
-    *h = v;
+    *h = digits(c, &i);
   }
 }
 
-fn now_ms() -> float64 { return (float64)window_now_us() / 1000.0; }
+fn now_ms() -> float64 {
+  return (float64)window_now_us() / 1000.0;
+}
 
 fn fixed1(v: float64) -> string {
   var t: int64 = (int64)(v * 10.0 + 0.5);
   return "{t / 10}.{t % 10}";
 }
 
-// Time `steps` steps of the demo on one core, then the same on all cores, and
-// check both give the same world.
-// rain: the top two thirds of the world full of sand, half the cells filled, all falling
+fn sin_like(a: float32) -> float32 {
+  var x: float32 = a;
+  while (x > 3.14159265) {
+    x = x - 6.2831853;
+  }
+  while (x < -3.14159265) {
+    x = x + 6.2831853;
+  }
+  return x * (1.0 - x * x / 6.0 * (1.0 - x * x / 20.0 * (1.0 - x * x / 42.0)));
+}
+
+// powders and liquids pour as grains
+fn brush_fill(m: uint32) -> uint32 {
+  if (m == SAND_SAND || m == SAND_WATER || m == SAND_OIL || m == SAND_LAVA) {
+    return 700;
+  }
+  if (m == SAND_FIRE || m == SAND_SMOKE || m == SAND_STEAM) {
+    return 400;
+  }
+  return 1024;
+}
+
+// top two thirds half full of sand
 fn fill_rain(wd: SandWorld*) {
   var s: uint32 = 12345;
   for y in 0..wd->h * 2 / 3 {
     for x in 0..wd->w {
       s = s * (uint32)1664525 + (uint32)1013904223;
-      if ((s >> 24) < (uint32)128) { sand_set(wd, x, y, sand_make(SAND_SAND, s)); }
+      if ((s >> 24) < (uint32)128) {
+        sand_set(wd, x, y, sand_make(SAND_SAND, s));
+      }
     }
   }
 }
 
-fn bench(w: int32, h: int32, steps: int32, rain: bool) -> int32 {
-  var a: SandWorld* = sand_world_new(w, h);
-  var b: SandWorld* = sand_world_new(w, h);
-  if (rain) { fill_rain(a); fill_rain(b); } else { sand_scene_demo(a); sand_scene_demo(b); }
-  a->serial = true;
+fn bench_world(w: int32, h: int32, rain: bool) -> SandWorld* {
+  var wd: SandWorld* = sand_world_new(w, h);
+  if (rain) {
+    fill_rain(wd);
+  } else {
+    sand_scene_demo(wd);
+  }
+  return wd;
+}
+
+fn bench_run(wd: SandWorld*, steps: int32, rain: bool) -> float64 {
   var t0: float64 = now_ms();
-  for i in 0..steps { if (!rain) { sand_scene_events(a, i); } sand_step(a); }
-  var t1: float64 = now_ms();
-  for i in 0..steps { if (!rain) { sand_scene_events(b, i); } sand_step(b); }
-  var t2: float64 = now_ms();
+  for i in 0..steps {
+    if (!rain) {
+      sand_scene_events(wd, i);
+    }
+    sand_step(wd);
+  }
+  return now_ms() - t0;
+}
+
+// one core, then all cores, and both must end the same
+fn bench(w: int32, h: int32, steps: int32, rain: bool) -> int32 {
+  var a: SandWorld* = bench_world(w, h, rain);
+  var b: SandWorld* = bench_world(w, h, rain);
+  a->serial = true;
+
+  var one: float64 = bench_run(a, steps, rain);
+  var all: float64 = bench_run(b, steps, rain);
+
   var same: bool = true;
   var n: int64 = (int64)w * (int64)h;
-  for i in 0..n { if (a->cells[i] != b->cells[i]) { same = false; break; } }
-  if (rain) { println("{w}x{h}, {steps} steps of sand rain"); } else { println("{w}x{h}, {steps} steps of the demo scene"); }
-  println("  one core:   {fixed1((t1 - t0) / (float64)steps)} ms a step");
-  println("  {parallel_threads()} threads: {fixed1((t2 - t1) / (float64)steps)} ms a step");
+  for i in 0..n {
+    if (a->cells[i] != b->cells[i]) {
+      same = false;
+      break;
+    }
+  }
+
+  if (rain) {
+    println("{w}x{h}, {steps} steps of sand rain");
+  } else {
+    println("{w}x{h}, {steps} steps of the demo scene");
+  }
+  println("  one core:   {fixed1(one / (float64)steps)} ms a step");
+  println("  {parallel_threads()} threads: {fixed1(all / (float64)steps)} ms a step");
   sand_world_free(a);
   sand_world_free(b);
-  if (same) { println("  same world both ways"); } else { println("  DIFFERENT worlds"); return 1; }
+
+  if (!same) {
+    println("  DIFFERENT worlds");
+    return 1;
+  }
+  println("  same world both ways");
   return 0;
 }
 
 // DIR/NNNN.ppm
 fn frame_path(dir: string, i: int32) -> string {
   var n: string = "{i}";
-  if (i < 10) { n = "000{i}"; } else if (i < 100) { n = "00{i}"; } else if (i < 1000) { n = "0{i}"; }
+  if (i < 10) {
+    n = "000{i}";
+  } else if (i < 100) {
+    n = "00{i}";
+  } else if (i < 1000) {
+    n = "0{i}";
+  }
   return dir + "/" + n + ".ppm";
 }
 
-// A scripted cursor for --headless with an empty world: it pours like a
-// mouse would. Returns false when it is not pressed.
-struct Cursor { x: int32; y: int32; m: uint32; r: int32; }
-
+// a scripted mouse for --headless on an empty world. false when not pressed
 fn script_cursor(w: int32, h: int32, step: int32, c: Cursor*) -> bool {
   var t: float32 = (float32)step;
   c->r = 10;
-  if (step < 260) {                       // sand, swept to and fro along the top
+
+  // sand swept along the top
+  if (step < 260) {
     c->m = SAND_SAND;
     c->x = (int32)((float32)w * (0.25 + 0.15 * sin_like(t * 0.03)));
     c->y = h / 6;
     return true;
   }
-  if (step < 300) { return false; }
-  if (step < 420) {                       // a stone shelf, drawn left to right
-    c->m = SAND_STONE; c->r = 3;
+  if (step < 300) {
+    return false;
+  }
+
+  // a stone shelf, left to right
+  if (step < 420) {
+    c->m = SAND_STONE;
+    c->r = 3;
     c->x = (int32)((float32)w * (0.45 + 0.35 * (t - 300.0) / 120.0));
     c->y = h * 3 / 5;
     return true;
   }
-  if (step < 640) {                       // water onto the shelf
+
+  // water, then oil, onto the shelf
+  if (step < 720) {
     c->m = SAND_WATER;
-    c->x = w * 3 / 5; c->y = h / 8;
+    if (step >= 640) {
+      c->m = SAND_OIL;
+    }
+    c->x = w * 3 / 5;
+    c->y = h / 8;
     return true;
   }
-  if (step < 720) {                       // oil on the water
-    c->m = SAND_OIL;
-    c->x = w * 3 / 5; c->y = h / 8;
-    return true;
+  if (step < 760) {
+    return false;
   }
-  if (step < 760) { return false; }
-  if (step < 900) {                       // lava pours in from the right
+
+  if (step < 900) {
     c->m = SAND_LAVA;
-    c->x = w * 9 / 10; c->y = h / 6;
+    c->x = w * 9 / 10;
+    c->y = h / 6;
     return true;
   }
-  if (step >= 960 && step < 975) {        // and fire to the oil
-    c->m = SAND_FIRE; c->r = 6;
-    c->x = w * 3 / 5; c->y = h / 2;
+
+  // light the oil
+  if (step >= 960 && step < 975) {
+    c->m = SAND_FIRE;
+    c->r = 6;
+    c->x = w * 3 / 5;
+    c->y = h / 2;
     return true;
   }
   return false;
 }
 
-fn sin_like(a: float32) -> float32 {
-  var x: float32 = a;
-  while (x > 3.14159265) { x = x - 6.2831853; }
-  while (x < -3.14159265) { x = x + 6.2831853; }
-  return x * (1.0 - x * x / 6.0 * (1.0 - x * x / 20.0 * (1.0 - x * x / 42.0)));
-}
-
 fn headless(w: int32, h: int32, scale: int32, out: string, steps: int32, record: string, every: int32, empty: bool) -> int32 {
   var wd: SandWorld* = sand_world_new(w, h);
-  if (!empty) { sand_scene_demo(wd); }
+  if (!empty) {
+    sand_scene_demo(wd);
+  }
   var v: SandView* = sand_view_new(wd, scale);
+
   var frame: int32 = 0;
-  var t0: float64 = now_ms();
   var cur: Cursor;
   var down: bool = false;
+  var t0: float64 = now_ms();
+
   for i in 0..steps {
-    if (!empty) { sand_scene_events(wd, i); }
-    else {
+    if (!empty) {
+      sand_scene_events(wd, i);
+    } else {
       down = script_cursor(w, h, i, &cur);
       if (down) {
         var fill: uint32 = 1024;
-        if (cur.m == SAND_SAND || cur.m == SAND_WATER || cur.m == SAND_OIL || cur.m == SAND_LAVA) { fill = 700; }
+        if (cur.m == SAND_SAND || cur.m == SAND_WATER || cur.m == SAND_OIL || cur.m == SAND_LAVA) {
+          fill = 700;
+        }
         sand_paint(wd, cur.x, cur.y, cur.r, cur.m, fill, (uint32)i * (uint32)7919);
       }
     }
     sand_step(wd);
+
     if (record.length > (uint64)0 && i % every == 0) {
       var chosen: uint32 = SAND_SAND;
-      if (down) { chosen = cur.m; }
+      if (down) {
+        chosen = cur.m;
+      }
       sand_draw(v, chosen, cur.x, cur.y, cur.r, down);
       sand_save_ppm(v, frame_path(record, frame));
       frame += 1;
     }
   }
   var t1: float64 = now_ms();
+
   sand_draw(v, SAND_SAND, 0, 0, 0, false);
   sand_save_ppm(v, out);
   println("{steps} steps in {fixed1(t1 - t0)} ms, {frame} frames saved");
+
   sand_view_free(v);
   sand_world_free(wd);
   return 0;
+}
+
+// which palette swatch is under x, or 0
+fn palette_hit(x: float64) -> uint32 {
+  var left: int32 = 10;
+  var hit: uint32 = 0;
+  for k in 1..SAND_KINDS {
+    var label: string = sand_name((uint32)k);
+    var w: int32 = 22 + 8 * (int32)label.length + 14;
+    if (x >= (float64)left && x < (float64)(left + w)) {
+      hit = (uint32)k;
+    }
+    left = left + w + 10;
+  }
+  return hit;
 }
 
 fn main(argc: int32, argv: cstring*) -> int32 {
   var w: int32 = 640;
   var h: int32 = 360;
   var scale: int32 = 2;
-  var empty: bool = true;            // the window starts empty; --demo loads the demo scene
+  var empty: bool = true;
   var out: string = "";
   var record: string = "";
   var steps: int32 = 900;
@@ -188,32 +296,67 @@ fn main(argc: int32, argv: cstring*) -> int32 {
   var bench_steps: int32 = 0;
   var seconds: int32 = 0;
   var rain: bool = false;
+
   var a: int32 = 1;
   while (a < argc) {
     var arg: string = str_from_cstr(argv[a]);
     var more: bool = a + 1 < argc;
-    if (arg == "--size" && more) { parse_size(argv[a + 1], &w, &h); a += 1; }
-    else if (arg == "--scale" && more) { scale = parse_int(argv[a + 1]); a += 1; }
-    else if (arg == "--headless" && more) { out = str_from_cstr(argv[a + 1]); a += 1; }
-    else if (arg == "--record" && more) { record = str_from_cstr(argv[a + 1]); a += 1; }
-    else if (arg == "--every" && more) { every = parse_int(argv[a + 1]); a += 1; }
-    else if (arg == "--steps" && more) { steps = parse_int(argv[a + 1]); a += 1; }
-    else if (arg == "--bench" && more) { bench_steps = parse_int(argv[a + 1]); a += 1; }
-    else if (arg == "--seconds" && more) { seconds = parse_int(argv[a + 1]); a += 1; }
-    else if (arg == "--demo") { empty = false; }
-    else if (arg == "--rain") { rain = true; }
+    if (arg == "--demo") {
+      empty = false;
+    } else if (arg == "--rain") {
+      rain = true;
+    } else if (more) {
+      var val: cstring = argv[a + 1];
+      a += 1;
+      if (arg == "--size") {
+        parse_size(val, &w, &h);
+      } else if (arg == "--scale") {
+        scale = parse_int(val);
+      } else if (arg == "--headless") {
+        out = str_from_cstr(val);
+      } else if (arg == "--record") {
+        record = str_from_cstr(val);
+      } else if (arg == "--every") {
+        every = parse_int(val);
+      } else if (arg == "--steps") {
+        steps = parse_int(val);
+      } else if (arg == "--bench") {
+        bench_steps = parse_int(val);
+      } else if (arg == "--seconds") {
+        seconds = parse_int(val);
+      } else {
+        a -= 1;
+      }
+    }
     a += 1;
   }
-  if (w < 64) { w = 64; }
-  if (h < 64) { h = 64; }
-  if (scale < 1) { scale = 1; }
-  if (every < 1) { every = 1; }
-  if (bench_steps > 0) { return bench(w, h, bench_steps, rain); }
-  if (out.length > (uint64)0) { return headless(w, h, scale, out, steps, record, every, empty); }
+
+  if (w < 64) {
+    w = 64;
+  }
+  if (h < 64) {
+    h = 64;
+  }
+  if (scale < 1) {
+    scale = 1;
+  }
+  if (every < 1) {
+    every = 1;
+  }
+
+  if (bench_steps > 0) {
+    return bench(w, h, bench_steps, rain);
+  }
+  if (out.length > (uint64)0) {
+    return headless(w, h, scale, out, steps, record, every, empty);
+  }
 
   var wd: SandWorld* = sand_world_new(w, h);
-  if (!empty) { sand_scene_demo(wd); }
+  if (!empty) {
+    sand_scene_demo(wd);
+  }
   var v: SandView* = sand_view_new(wd, scale);
+
   var cfg: WindowConfig;
   window_config_default(&cfg);
   cfg.title = "Sand";
@@ -222,73 +365,92 @@ fn main(argc: int32, argv: cstring*) -> int32 {
   cfg.resizable = false;
   cfg.hidpi = false;
   var win: Window* = window_create(&cfg);
-  if (win == 0) { println("cannot open a window: {window_error()}"); return 1; }
+  if (win == 0) {
+    println("cannot open a window: {window_error()}");
+    return 1;
+  }
 
   var chosen: uint32 = SAND_SAND;
   var radius: int32 = 10;
   var paused: bool = false;
   var demo_step: int32 = 0;
   var demo_on: bool = !empty;
-  var mx: int32 = 0; var my: int32 = 0;
   var seed: uint32 = 1;
+
   var frames: int32 = 0;
   var sim_ms: float64 = 0.0;
   var draw_ms: float64 = 0.0;
   var blit_ms: float64 = 0.0;
   var last_title: float64 = now_ms();
   var started: float64 = last_title;
+
   var ev: WindowEvent;
   while (!window_should_close(win)) {
     while (window_poll(&ev)) {
       if (ev.kind == WINDOW_EV_KEY_DOWN) {
         var k: int32 = ev.key;
-        if (k == WINDOW_KEY_ESCAPE) { window_set_should_close(win, true); }
-        else if (k >= WINDOW_KEY_1 && k <= WINDOW_KEY_9) { chosen = (uint32)(k - WINDOW_KEY_1 + 1); }
-        else if (k == WINDOW_KEY_0) { chosen = SAND_PLANT; }
-        else if (k == WINDOW_KEY_SPACE) { paused = !paused; }
-        else if (k == WINDOW_KEY_LEFT_BRACKET && radius > 1) { radius -= 1; }
-        else if (k == WINDOW_KEY_RIGHT_BRACKET && radius < 60) { radius += 1; }
-        else if (k == WINDOW_KEY_C) {
-          sand_world_free(wd); wd = sand_world_new(w, h); v->wd = wd; demo_on = false;
-        } else if (k == WINDOW_KEY_D) {
-          sand_world_free(wd); wd = sand_world_new(w, h); v->wd = wd;
-          sand_scene_demo(wd); demo_step = 0; demo_on = true;
+        if (k == WINDOW_KEY_ESCAPE) {
+          window_set_should_close(win, true);
+        } else if (k >= WINDOW_KEY_1 && k <= WINDOW_KEY_9) {
+          chosen = (uint32)(k - WINDOW_KEY_1 + 1);
+        } else if (k == WINDOW_KEY_0) {
+          chosen = SAND_PLANT;
+        } else if (k == WINDOW_KEY_SPACE) {
+          paused = !paused;
+        } else if (k == WINDOW_KEY_LEFT_BRACKET && radius > 1) {
+          radius -= 1;
+        } else if (k == WINDOW_KEY_RIGHT_BRACKET && radius < 60) {
+          radius += 1;
+        } else if (k == WINDOW_KEY_C || k == WINDOW_KEY_D) {
+          sand_world_free(wd);
+          wd = sand_world_new(w, h);
+          v->wd = wd;
+          demo_on = k == WINDOW_KEY_D;
+          if (demo_on) {
+            sand_scene_demo(wd);
+            demo_step = 0;
+          }
         }
       } else if (ev.kind == WINDOW_EV_SCROLL) {
-        if (ev.dy > 0.0 && radius < 60) { radius += 1; }
-        if (ev.dy < 0.0 && radius > 1) { radius -= 1; }
+        if (ev.dy > 0.0 && radius < 60) {
+          radius += 1;
+        }
+        if (ev.dy < 0.0 && radius > 1) {
+          radius -= 1;
+        }
       } else if (ev.kind == WINDOW_EV_MOUSE_DOWN && ev.y >= (float64)(v->ph - SAND_BAR)) {
-        // a click on the palette picks that material
-        var x: int32 = 10;
-        for kk in 1..SAND_KINDS {
-          var label: string = sand_name((uint32)kk);
-          var bw: int32 = 22 + 8 * (int32)label.length + 14;
-          if (ev.x >= (float64)x && ev.x < (float64)(x + bw)) { chosen = (uint32)kk; }
-          x = x + bw + 10;
+        var hit: uint32 = palette_hit(ev.x);
+        if (hit != (uint32)0) {
+          chosen = hit;
         }
       }
     }
-    var fmx: float64 = 0.0; var fmy: float64 = 0.0;
+
+    var fmx: float64 = 0.0;
+    var fmy: float64 = 0.0;
     window_mouse_position(win, &fmx, &fmy);
-    mx = (int32)fmx / scale;
-    my = (int32)fmy / scale;
+    var mx: int32 = (int32)fmx / scale;
+    var my: int32 = (int32)fmy / scale;
     var in_world: bool = my < h;
+
     if (in_world && window_mouse_down(win, WINDOW_BUTTON_LEFT)) {
-      var fill: uint32 = 1024;
-      if (chosen == SAND_SAND || chosen == SAND_WATER || chosen == SAND_OIL || chosen == SAND_LAVA) { fill = 700; }
-      if (chosen == SAND_FIRE || chosen == SAND_SMOKE || chosen == SAND_STEAM) { fill = 400; }
-      sand_paint(wd, mx, my, radius, chosen, fill, seed);
+      sand_paint(wd, mx, my, radius, chosen, brush_fill(chosen), seed);
     }
     if (in_world && window_mouse_down(win, WINDOW_BUTTON_RIGHT)) {
       sand_paint(wd, mx, my, radius, SAND_EMPTY, 1024, seed);
     }
     seed = seed + (uint32)7919;
+
     if (!paused) {
       var t0: float64 = now_ms();
-      if (demo_on) { sand_scene_events(wd, demo_step); demo_step += 1; }
+      if (demo_on) {
+        sand_scene_events(wd, demo_step);
+        demo_step += 1;
+      }
       sand_step(wd);
       sim_ms = sim_ms + now_ms() - t0;
     }
+
     var td: float64 = now_ms();
     sand_draw(v, chosen, mx, my, radius, in_world);
     var tb: float64 = now_ms();
@@ -296,6 +458,7 @@ fn main(argc: int32, argv: cstring*) -> int32 {
     draw_ms = draw_ms + tb - td;
     blit_ms = blit_ms + now_ms() - tb;
     frames += 1;
+
     var t: float64 = now_ms();
     if (t - last_title >= 1000.0) {
       var fps: int32 = (int32)((float64)frames * 1000.0 / (t - last_title));
@@ -310,9 +473,13 @@ fn main(argc: int32, argv: cstring*) -> int32 {
       blit_ms = 0.0;
       last_title = t;
     }
-    if (seconds > 0 && t - started > (float64)seconds * 1000.0) { window_set_should_close(win, true); }
+
+    if (seconds > 0 && t - started > (float64)seconds * 1000.0) {
+      window_set_should_close(win, true);
+    }
     window_sleep_ms(1);
   }
+
   window_destroy(win);
   window_shutdown();
   sand_view_free(v);

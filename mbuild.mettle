@@ -1,4 +1,4 @@
-// mettle_sand: a falling sand world on the CPU, drawn in a window with no GPU.
+// falling sand on every CPU core
 import "mbuild/api";
 
 fn project() {

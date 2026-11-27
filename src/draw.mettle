@@ -1,23 +1,30 @@
-// Drawing the world into an RGBA buffer, every cell as a scale x scale block,
-// with a palette bar under it. Rows are drawn on all cores.
+// draws the world into an RGBA buffer, a row per core,
+// with the palette bar under it
+
 import "std/mem";
 import "std/parallel";
 import "std/file";
 import "world.mettle";
 
-export const SAND_BAR: int32 = 44;    // height of the palette bar, in pixels
+export const SAND_BAR: int32 = 44;
 
 export struct SandView {
   wd: SandWorld*;
-  px: uint8*;          // RGBA, (w * scale) x (h * scale + SAND_BAR)
+  px: uint8*;          // RGBA, w * scale by h * scale + SAND_BAR
   scale: int32;
-  pw: int32;           // width in pixels
-  ph: int32;           // height in pixels
+  pw: int32;
+  ph: int32;
   frame: uint32;
-  glow: float32*;      // light from fire and lava, one value per 8x8 cells
+  glow: float32*;      // fire and lava light, one per 8x8 cells
   gw: int32;
   gh: int32;
-  depth: uint8*;       // for each liquid cell, how many liquid cells are above it
+  depth: uint8*;       // liquid cells above each liquid cell
+}
+
+struct Rgb {
+  r: int32;
+  g: int32;
+  b: int32;
 }
 
 export fn sand_view_new(wd: SandWorld*, scale: int32) -> SandView* {
@@ -27,6 +34,7 @@ export fn sand_view_new(wd: SandWorld*, scale: int32) -> SandView* {
   v->pw = wd->w * scale;
   v->ph = wd->h * scale + SAND_BAR;
   v->px = (uint8*)malloc((int64)v->pw * (int64)v->ph * 4);
+
   v->gw = (wd->w + 7) / 8;
   v->gh = (wd->h + 7) / 8;
   v->glow = (float32*)calloc((int64)v->gw * (int64)v->gh, 4);
@@ -41,209 +49,313 @@ export fn sand_view_free(v: SandView*) {
   free((rawptr)v);
 }
 
-// ---------------------------------------------------------------- colours
-
-struct Rgb { r: int32; g: int32; b: int32; }
-
-fn rgb(r: int32, g: int32, b: int32) -> Rgb { var c: Rgb = { r: r, g: g, b: b }; return c; }
+fn rgb(r: int32, g: int32, b: int32) -> Rgb {
+  var c: Rgb = { r: r, g: g, b: b };
+  return c;
+}
 
 export fn sand_name(m: uint32) -> string {
-  if (m == SAND_SAND) { return "SAND"; }
-  if (m == SAND_WATER) { return "WATER"; }
-  if (m == SAND_STONE) { return "STONE"; }
-  if (m == SAND_WOOD) { return "WOOD"; }
-  if (m == SAND_FIRE) { return "FIRE"; }
-  if (m == SAND_SMOKE) { return "SMOKE"; }
-  if (m == SAND_OIL) { return "OIL"; }
-  if (m == SAND_STEAM) { return "STEAM"; }
-  if (m == SAND_LAVA) { return "LAVA"; }
-  if (m == SAND_PLANT) { return "PLANT"; }
+  if (m == SAND_SAND) {
+    return "SAND";
+  }
+  if (m == SAND_WATER) {
+    return "WATER";
+  }
+  if (m == SAND_STONE) {
+    return "STONE";
+  }
+  if (m == SAND_WOOD) {
+    return "WOOD";
+  }
+  if (m == SAND_FIRE) {
+    return "FIRE";
+  }
+  if (m == SAND_SMOKE) {
+    return "SMOKE";
+  }
+  if (m == SAND_OIL) {
+    return "OIL";
+  }
+  if (m == SAND_STEAM) {
+    return "STEAM";
+  }
+  if (m == SAND_LAVA) {
+    return "LAVA";
+  }
+  if (m == SAND_PLANT) {
+    return "PLANT";
+  }
   return "AIR";
 }
 
-// the base colour of each material
 fn base(m: uint32) -> Rgb {
-  if (m == SAND_SAND) { return rgb(214, 182, 120); }
-  if (m == SAND_WATER) { return rgb(52, 112, 170); }
-  if (m == SAND_STONE) { return rgb(112, 110, 108); }
-  if (m == SAND_WOOD) { return rgb(122, 82, 50); }
-  if (m == SAND_FIRE) { return rgb(255, 170, 60); }
-  if (m == SAND_SMOKE) { return rgb(70, 68, 72); }
-  if (m == SAND_OIL) { return rgb(58, 44, 36); }
-  if (m == SAND_STEAM) { return rgb(190, 196, 204); }
-  if (m == SAND_LAVA) { return rgb(230, 90, 30); }
-  if (m == SAND_PLANT) { return rgb(70, 140, 60); }
+  if (m == SAND_SAND) {
+    return rgb(214, 182, 120);
+  }
+  if (m == SAND_WATER) {
+    return rgb(52, 112, 170);
+  }
+  if (m == SAND_STONE) {
+    return rgb(112, 110, 108);
+  }
+  if (m == SAND_WOOD) {
+    return rgb(122, 82, 50);
+  }
+  if (m == SAND_FIRE) {
+    return rgb(255, 170, 60);
+  }
+  if (m == SAND_SMOKE) {
+    return rgb(70, 68, 72);
+  }
+  if (m == SAND_OIL) {
+    return rgb(58, 44, 36);
+  }
+  if (m == SAND_STEAM) {
+    return rgb(190, 196, 204);
+  }
+  if (m == SAND_LAVA) {
+    return rgb(230, 90, 30);
+  }
+  if (m == SAND_PLANT) {
+    return rgb(70, 140, 60);
+  }
   return rgb(22, 23, 26);
 }
 
 fn clamp255(v: int32) -> int32 {
-  if (v < 0) { return 0; }
-  if (v > 255) { return 255; }
+  if (v < 0) {
+    return 0;
+  }
+  if (v > 255) {
+    return 255;
+  }
   return v;
 }
 
-fn mix(a: int32, b: int32, t: int32) -> int32 { return a + (b - a) * t / 255; }
+fn mix(a: int32, b: int32, t: int32) -> int32 {
+  return a + (b - a) * t / 255;
+}
 
-// ---------------------------------------------------------------- light
+fn sqrt_of(x: float32) -> float32 {
+  if (x <= 0.0) {
+    return 0.0;
+  }
+  var r: float32 = x;
+  if (r < 1.0) {
+    r = 1.0;
+  }
+  for k in 0..6 {
+    r = 0.5 * (r + x / r);
+  }
+  return r;
+}
 
-// How far each material stands out from the back wall, 0..255. The surface
-// this makes is lit from the upper left, so the top edges of piles catch the
-// light and their undersides fall into shade, and each grain is a bump.
+fn scaled(k: Rgb, f: float32) -> Rgb {
+  var r: int32 = clamp255((int32)((float32)k.r * f));
+  var g: int32 = clamp255((int32)((float32)k.g * f));
+  var b: int32 = clamp255((int32)((float32)k.b * f));
+  return rgb(r, g, b);
+}
+
+// how far each material sticks out from the back wall, 0..255
 fn height(c: uint32) -> int32 {
   var m: uint32 = sand_mat(c);
   var sh: int32 = (int32)sand_shade(c);
-  if (m == SAND_SAND) { return 150 + (sh & 63); }
-  if (m == SAND_STONE) { return 200 + (sh & 31); }
-  if (m == SAND_WOOD) { return 190 + (sh & 15); }
-  if (m == SAND_PLANT) { return 160 + (sh & 63); }
-  if (m == SAND_WATER || m == SAND_OIL) { return 120; }
-  if (m == SAND_LAVA) { return 130 + (sh & 15); }
+  if (m == SAND_SAND) {
+    return 150 + (sh & 63);
+  }
+  if (m == SAND_STONE) {
+    return 200 + (sh & 31);
+  }
+  if (m == SAND_WOOD) {
+    return 190 + (sh & 15);
+  }
+  if (m == SAND_PLANT) {
+    return 160 + (sh & 63);
+  }
+  if (m == SAND_WATER || m == SAND_OIL) {
+    return 120;
+  }
+  if (m == SAND_LAVA) {
+    return 130 + (sh & 15);
+  }
   return 0;
 }
 
 fn h_at(wd: SandWorld*, x: int32, y: int32) -> int32 {
-  if (x < 0 || y < 0 || x >= wd->w || y >= wd->h) { return 230; }
+  if (x < 0 || y < 0 || x >= wd->w || y >= wd->h) {
+    return 230;
+  }
   return height(wd->cells[(int64)y * (int64)wd->w + (int64)x]);
 }
 
-// how dark a shadow each material throws on the back wall, 0..100
+// shadow strength on the back wall, 0..100
 fn casts(m: uint32) -> int32 {
-  if (m == SAND_SAND || m == SAND_STONE || m == SAND_WOOD || m == SAND_PLANT) { return 100; }
-  if (m == SAND_WATER || m == SAND_OIL || m == SAND_LAVA) { return 45; }
+  if (m == SAND_SAND || m == SAND_STONE || m == SAND_WOOD || m == SAND_PLANT) {
+    return 100;
+  }
+  if (m == SAND_WATER || m == SAND_OIL || m == SAND_LAVA) {
+    return 45;
+  }
   return 0;
 }
 
-// Diffuse light on the height surface at (x, y), with the light coming from
-// the upper left and a little toward the viewer. 1.0 is a flat surface.
+// light from the upper left on the height map. 1.0 is flat
 fn lit(wd: SandWorld*, x: int32, y: int32) -> float32 {
   var hx: float32 = (float32)(h_at(wd, x + 1, y) - h_at(wd, x - 1, y)) / 140.0;
   var hy: float32 = (float32)(h_at(wd, x, y + 1) - h_at(wd, x, y - 1)) / 140.0;
-  // normal (-hx, -hy, 1), light (-0.5, -0.62, 0.6)
+
+  // normal (-hx, -hy, 1) dot light (-0.5, -0.62, 0.6)
   var d: float32 = (hx * 0.5 + hy * 0.62 + 0.6) / sqrt_of(hx * hx + hy * hy + 1.0);
-  if (d < 0.0) { d = 0.0; }
+  if (d < 0.0) {
+    d = 0.0;
+  }
   return 0.42 + 0.97 * d;
 }
 
-// The shadow on the back wall at (x, y): anything up and to the left within
-// six cells blocks the light, the nearer the darker. 0 is no shadow.
+// anything up and left within 6 cells shades the wall, nearer is darker
 fn shadow(wd: SandWorld*, x: int32, y: int32) -> float32 {
   var dark: float32 = 0.0;
   for k in 1..7 {
     var sx: int32 = x - k;
     var sy: int32 = y - k;
-    if (sx < 0 || sy < 0) { break; }
+    if (sx < 0 || sy < 0) {
+      break;
+    }
     var a: int32 = casts(sand_mat(wd->cells[(int64)sy * (int64)wd->w + (int64)sx]));
     if (a > 0) {
       var d: float32 = (float32)a / 100.0 * (1.0 - (float32)(k - 1) / 7.0);
-      if (d > dark) { dark = d; }
+      if (d > dark) {
+        dark = d;
+      }
     }
   }
   return dark;
 }
 
-fn sqrt_of(x: float32) -> float32 {
-  if (x <= 0.0) { return 0.0; }
-  var r: float32 = x;
-  if (r < 1.0) { r = 1.0; }
-  for k in 0..6 { r = 0.5 * (r + x / r); }
-  return r;
-}
-
-fn scaled(k: Rgb, f: float32) -> Rgb {
-  return rgb(clamp255((int32)((float32)k.r * f)), clamp255((int32)((float32)k.g * f)), clamp255((int32)((float32)k.b * f)));
-}
-
-// The back wall: warm grey plaster, a little darker toward the bottom.
+// grey plaster, a little darker toward the bottom
 fn wall(x: int32, y: int32, h: int32) -> Rgb {
   var n: uint32 = (uint32)x * (uint32)0x9E3779B1 + (uint32)y * (uint32)0x85EBCA77;
-  n = n ^ (n >> 15); n = n * (uint32)0x2C1B3C6D; n = n ^ (n >> 12);
+  n = n ^ (n >> 15);
+  n = n * (uint32)0x2C1B3C6D;
+  n = n ^ (n >> 12);
+
   var grain: int32 = (int32)((n >> 20) & (uint32)3) - 1;
   var t: int32 = y * 12 / h;
   return rgb(52 - t + grain, 49 - t + grain, 52 - t + grain);
 }
 
-// The colour of one cell, lit.
 fn cell_color(v: SandView*, c: uint32, x: int32, y: int32) -> Rgb {
   var wd: SandWorld* = v->wd;
   var m: uint32 = sand_mat(c);
   var k: Rgb = base(m);
   var sh: int32 = (int32)sand_shade(c);
+
   if (m == SAND_FIRE) {
     var life: int32 = (int32)sand_life(c);
     var t: int32 = clamp255(life * 6 + (sh & 31));
     return rgb(255, mix(70, 230, t), mix(20, 140, t));
   }
+
   if (m == SAND_LAVA) {
+    // bands that crawl with the frame count, brighter on top
     var f: int32 = (int32)((((uint32)x * (uint32)7 + (uint32)y * (uint32)13 + v->frame) / (uint32)3 + (uint32)sh) & (uint32)63);
     var top: bool = y > 0 && sand_mat(wd->cells[(int64)(y - 1) * (int64)wd->w + (int64)x]) != SAND_LAVA;
-    var lk: Rgb = rgb(clamp255(215 + f / 2), clamp255(65 + f), 18);
-    if (top) { lk = rgb(255, clamp255(170 + f), 80); }
-    return lk;
+    if (top) {
+      return rgb(255, clamp255(170 + f), 80);
+    }
+    return rgb(clamp255(215 + f / 2), clamp255(65 + f), 18);
   }
+
   if (m == SAND_EMPTY || m == SAND_SMOKE || m == SAND_STEAM) {
     var back: Rgb = scaled(wall(x, y, wd->h), 1.0 - 0.6 * shadow(wd, x, y));
-    if (m == SAND_EMPTY) { return back; }
+    if (m == SAND_EMPTY) {
+      return back;
+    }
     var a: int32 = clamp255((int32)sand_life(c) * 3);
-    if (m == SAND_STEAM) { a = a * 2 / 3; }
+    if (m == SAND_STEAM) {
+      a = a * 2 / 3;
+    }
     return rgb(mix(back.r, k.r, a), mix(back.g, k.g, a), mix(back.b, k.b, a));
   }
+
   if (m == SAND_WATER || m == SAND_OIL) {
     var d: int32 = (int32)v->depth[(int64)y * (int64)wd->w + (int64)x];
-    if (d > 120) { d = 120; }
+    if (d > 120) {
+      d = 120;
+    }
+
     var shallow: Rgb = rgb(78, 150, 205);
     var deep: Rgb = rgb(18, 52, 104);
-    if (m == SAND_OIL) { shallow = rgb(96, 74, 50); deep = rgb(36, 26, 20); }
+    if (m == SAND_OIL) {
+      shallow = rgb(96, 74, 50);
+      deep = rgb(36, 26, 20);
+    }
     var t: int32 = d * 255 / 120;
     var col: Rgb = rgb(mix(shallow.r, deep.r, t), mix(shallow.g, deep.g, t), mix(shallow.b, deep.b, t));
-    if (d <= 1) { col = rgb(clamp255(col.r + 70), clamp255(col.g + 70), clamp255(col.b + 60)); }   // the surface
+
+    // the surface
+    if (d <= 1) {
+      col = rgb(clamp255(col.r + 70), clamp255(col.g + 70), clamp255(col.b + 60));
+    }
     return scaled(col, 0.75 + 0.3 * lit(wd, x, y));
   }
-  var v2: int32 = (sh & 31) - 16;
-  var tinted: Rgb = rgb(clamp255(k.r + v2), clamp255(k.g + v2), clamp255(k.b + v2));
+
+  var tint: int32 = (sh & 31) - 16;
+  var tinted: Rgb = rgb(clamp255(k.r + tint), clamp255(k.g + tint), clamp255(k.b + tint));
   return scaled(tinted, lit(wd, x, y));
 }
 
-// How many liquid cells sit above each liquid cell, so water darkens with depth.
+// liquid cells above each liquid cell, for darker deep water
 fn depth_cols(ctx: rawptr, lo: int64, hi: int64) -> int32 {
   var v: SandView* = (SandView*)ctx;
   var wd: SandWorld* = v->wd;
+
   for y in 0..wd->h {
     var row: int64 = (int64)y * (int64)wd->w;
     for xx in lo..hi {
       var i: int64 = row + xx;
       var m: uint32 = sand_mat(wd->cells[i]);
-      if (m == SAND_WATER || m == SAND_OIL) {
-        var above: int32 = 0;
-        if (y > 0) { above = (int32)v->depth[i - (int64)wd->w]; }
-        if (above < 255) { above = above + 1; }
-        v->depth[i] = (uint8)above;
-      } else {
+      if (m != SAND_WATER && m != SAND_OIL) {
         v->depth[i] = (uint8)0;
+        continue;
       }
+
+      var above: int32 = 0;
+      if (y > 0) {
+        above = (int32)v->depth[i - (int64)wd->w];
+      }
+      if (above < 255) {
+        above = above + 1;
+      }
+      v->depth[i] = (uint8)above;
     }
   }
   return 0;
 }
 
-// ---------------------------------------------------------------- glow
-
-// Light from fire and lava: each glow cell counts the fire and lava in its
-// 8x8 block of the world (rows of blocks on all cores), then the coarse grid
-// is blurred three times, so the dark background around them lights up.
+// fire and lava cells per 8x8 block
 fn glow_rows(ctx: rawptr, lo: int64, hi: int64) -> int32 {
   var v: SandView* = (SandView*)ctx;
   var wd: SandWorld* = v->wd;
+
   for gyy in lo..hi {
     var gy: int32 = (int32)gyy;
     for gx in 0..v->gw {
       var sum: float32 = 0.0;
       for y in gy * 8..gy * 8 + 8 {
-        if (y >= wd->h) { break; }
+        if (y >= wd->h) {
+          break;
+        }
         var row: int64 = (int64)y * (int64)wd->w;
         for x in gx * 8..gx * 8 + 8 {
-          if (x >= wd->w) { break; }
+          if (x >= wd->w) {
+            break;
+          }
           var m: uint32 = sand_mat(wd->cells[row + (int64)x]);
-          if (m == SAND_FIRE || m == SAND_LAVA) { sum = sum + 1.0; }
+          if (m == SAND_FIRE || m == SAND_LAVA) {
+            sum = sum + 1.0;
+          }
         }
       }
       v->glow[(int64)gy * (int64)v->gw + (int64)gx] = sum;
@@ -252,12 +364,14 @@ fn glow_rows(ctx: rawptr, lo: int64, hi: int64) -> int32 {
   return 0;
 }
 
+// count, then blur 3 times so the light spreads
 fn make_glow(v: SandView*) {
   var n: int64 = (int64)v->gw * (int64)v->gh;
   var job: SandView* = new SandView;
   *job = *v;
   parallel_range(&glow_rows, (rawptr)job, 0, (int64)v->gh, 4);
   free((rawptr)job);
+
   var tmp: float32* = (float32*)malloc(n * 4);
   for round in 0..3 {
     for gy in 0..v->gh {
@@ -265,8 +379,11 @@ fn make_glow(v: SandView*) {
         var sum: float32 = 0.0;
         for dy in -1..2 {
           for dx in -1..2 {
-            var xx: int32 = gx + dx; var yy: int32 = gy + dy;
-            if (xx < 0 || yy < 0 || xx >= v->gw || yy >= v->gh) { continue; }
+            var xx: int32 = gx + dx;
+            var yy: int32 = gy + dy;
+            if (xx < 0 || yy < 0 || xx >= v->gw || yy >= v->gh) {
+              continue;
+            }
             sum = sum + v->glow[(int64)yy * (int64)v->gw + (int64)xx];
           }
         }
@@ -278,19 +395,36 @@ fn make_glow(v: SandView*) {
   free((rawptr)tmp);
 }
 
-// the glow at a cell, smoothed between the coarse grid's points
+// bilinear between glow cells
 fn glow_at(v: SandView*, x: int32, y: int32) -> float32 {
   var fx: float32 = ((float32)x + 0.5) / 8.0 - 0.5;
   var fy: float32 = ((float32)y + 0.5) / 8.0 - 0.5;
-  if (fx < 0.0) { fx = 0.0; }
-  if (fy < 0.0) { fy = 0.0; }
-  var x0: int32 = (int32)fx; var y0: int32 = (int32)fy;
-  var x1: int32 = x0 + 1; var y1: int32 = y0 + 1;
-  if (x1 >= v->gw) { x1 = v->gw - 1; }
-  if (y1 >= v->gh) { y1 = v->gh - 1; }
-  if (x0 >= v->gw) { x0 = v->gw - 1; }
-  if (y0 >= v->gh) { y0 = v->gh - 1; }
-  var tx: float32 = fx - (float32)x0; var ty: float32 = fy - (float32)y0;
+  if (fx < 0.0) {
+    fx = 0.0;
+  }
+  if (fy < 0.0) {
+    fy = 0.0;
+  }
+
+  var x0: int32 = (int32)fx;
+  var y0: int32 = (int32)fy;
+  var x1: int32 = x0 + 1;
+  var y1: int32 = y0 + 1;
+  if (x1 >= v->gw) {
+    x1 = v->gw - 1;
+  }
+  if (y1 >= v->gh) {
+    y1 = v->gh - 1;
+  }
+  if (x0 >= v->gw) {
+    x0 = v->gw - 1;
+  }
+  if (y0 >= v->gh) {
+    y0 = v->gh - 1;
+  }
+
+  var tx: float32 = fx - (float32)x0;
+  var ty: float32 = fy - (float32)y0;
   var a: float32 = v->glow[(int64)y0 * (int64)v->gw + (int64)x0];
   var b: float32 = v->glow[(int64)y0 * (int64)v->gw + (int64)x1];
   var c: float32 = v->glow[(int64)y1 * (int64)v->gw + (int64)x0];
@@ -298,40 +432,45 @@ fn glow_at(v: SandView*, x: int32, y: int32) -> float32 {
   return (a + (b - a) * tx) * (1.0 - ty) + (c + (d - c) * tx) * ty;
 }
 
-// ---------------------------------------------------------------- the world
-
 fn rows_body(ctx: rawptr, lo: int64, hi: int64) -> int32 {
   var v: SandView* = (SandView*)ctx;
   var wd: SandWorld* = v->wd;
   var s: int32 = v->scale;
+
   for yy in lo..hi {
     var y: int32 = (int32)yy;
     for x in 0..wd->w {
       var c: uint32 = wd->cells[(int64)y * (int64)wd->w + (int64)x];
       var k: Rgb = cell_color(v, c, x, y);
       var m: uint32 = sand_mat(c);
+
+      // warm light from fire and lava, stronger on the wall
       if (m != SAND_FIRE && m != SAND_LAVA) {
-        // warm light from nearby fire and lava, stronger on the back wall
         var g: float32 = glow_at(v, x, y);
         if (g > 0.0) {
           var amt: float32 = g * 0.05;
-          if (m != SAND_EMPTY && m != SAND_SMOKE) { amt = g * 0.025; }
-          if (amt > 0.5) { amt = 0.5; }
+          if (m != SAND_EMPTY && m != SAND_SMOKE) {
+            amt = g * 0.025;
+          }
+          if (amt > 0.5) {
+            amt = 0.5;
+          }
           k.r = clamp255(k.r + (int32)(amt * 210.0));
           k.g = clamp255(k.g + (int32)(amt * 100.0));
           k.b = clamp255(k.b + (int32)(amt * 30.0));
         }
       }
-      // grains and stone are rounded: the top left of each block a little
-      // lighter, the bottom right a little darker
+
+      // solid blocks get a light top left pixel and a dark bottom right
       var bump: bool = s > 1 && (m == SAND_SAND || m == SAND_STONE || m == SAND_WOOD || m == SAND_PLANT);
       for dy in 0..s {
         var o: int64 = ((int64)(y * s + dy) * (int64)v->pw + (int64)(x * s)) * 4;
         for dx in 0..s {
           var e: int32 = 0;
-          if (bump) {
-            if (dx == 0 && dy == 0) { e = 14; }
-            else if (dx == s - 1 && dy == s - 1) { e = -14; }
+          if (bump && dx == 0 && dy == 0) {
+            e = 14;
+          } else if (bump && dx == s - 1 && dy == s - 1) {
+            e = -14;
           }
           v->px[o] = (uint8)clamp255(k.r + e);
           v->px[o + 1] = (uint8)clamp255(k.g + e);
@@ -345,12 +484,12 @@ fn rows_body(ctx: rawptr, lo: int64, hi: int64) -> int32 {
   return 0;
 }
 
-// ---------------------------------------------------------------- a 3x5 pixel font
-
-// Each glyph is 15 bits, row by row from the top, 3 bits a row, high bit on the left.
+// 3x5 font, 3 bits a row from the top, high bit on the left
 fn glyph(ch: uint8) -> int32 {
   var c: int32 = (int32)ch;
-  if (c >= 97 && c <= 122) { c = c - 32; }
+  if (c >= 97 && c <= 122) {
+    c = c - 32;
+  }
   switch (c) {
     case 65: { return 0b010101111101101; }   // A
     case 66: { return 0b110101110101110; }   // B
@@ -398,16 +537,23 @@ fn glyph(ch: uint8) -> int32 {
 
 fn fill_rect(v: SandView*, x: int32, y: int32, w: int32, h: int32, k: Rgb) {
   for yy in y..y + h {
-    if (yy < 0 || yy >= v->ph) { continue; }
+    if (yy < 0 || yy >= v->ph) {
+      continue;
+    }
     for xx in x..x + w {
-      if (xx < 0 || xx >= v->pw) { continue; }
+      if (xx < 0 || xx >= v->pw) {
+        continue;
+      }
       var o: int64 = ((int64)yy * (int64)v->pw + (int64)xx) * 4;
-      v->px[o] = (uint8)k.r; v->px[o + 1] = (uint8)k.g; v->px[o + 2] = (uint8)k.b; v->px[o + 3] = (uint8)255;
+      v->px[o] = (uint8)k.r;
+      v->px[o + 1] = (uint8)k.g;
+      v->px[o + 2] = (uint8)k.b;
+      v->px[o + 3] = (uint8)255;
     }
   }
 }
 
-// Text at (x, y), each font pixel `size` pixels wide. Returns the x after it.
+// returns the x after the text
 fn text(v: SandView*, s: string, x: int32, y: int32, size: int32, k: Rgb) -> int32 {
   var cx: int32 = x;
   for i in 0..(int64)s.length {
@@ -415,7 +561,9 @@ fn text(v: SandView*, s: string, x: int32, y: int32, size: int32, k: Rgb) -> int
     for row in 0..5 {
       for col in 0..3 {
         var bit: int32 = 14 - (row * 3 + col);
-        if (((g >> bit) & 1) != 0) { fill_rect(v, cx + col * size, y + row * size, size, size, k); }
+        if (((g >> bit) & 1) != 0) {
+          fill_rect(v, cx + col * size, y + row * size, size, size, k);
+        }
       }
     }
     cx = cx + 4 * size;
@@ -423,17 +571,20 @@ fn text(v: SandView*, s: string, x: int32, y: int32, size: int32, k: Rgb) -> int
   return cx;
 }
 
-// The palette bar: one labelled swatch per material, the chosen one outlined.
 fn palette(v: SandView*, chosen: uint32) {
   var top: int32 = v->ph - SAND_BAR;
   fill_rect(v, 0, top, v->pw, SAND_BAR, rgb(12, 12, 14));
+
   var x: int32 = 10;
   for k in 1..SAND_KINDS {
     var m: uint32 = (uint32)k;
     var key: int32 = k % 10;
     var label: string = sand_name(m);
     var w: int32 = 22 + 8 * (int32)label.length + 14;
-    if (m == chosen) { fill_rect(v, x - 3, top + 5, w + 6, SAND_BAR - 10, rgb(60, 60, 66)); }
+
+    if (m == chosen) {
+      fill_rect(v, x - 3, top + 5, w + 6, SAND_BAR - 10, rgb(60, 60, 66));
+    }
     fill_rect(v, x, top + 12, 18, 18, base(m));
     var tx: int32 = text(v, "{key}", x + 24, top + 16, 2, rgb(120, 120, 128));
     text(v, label, tx + 4, top + 16, 2, rgb(220, 220, 226));
@@ -441,7 +592,7 @@ fn palette(v: SandView*, chosen: uint32) {
   }
 }
 
-// The brush: a ring of the given radius in cells around (cx, cy), in cells.
+// a ring around cell (cx, cy), r cells across
 fn brush(v: SandView*, cx: int32, cy: int32, r: int32) {
   var s: int32 = v->scale;
   var steps: int32 = 24 + r * 8;
@@ -449,47 +600,64 @@ fn brush(v: SandView*, cx: int32, cy: int32, r: int32) {
     var a: float32 = 6.2831853 * (float32)i / (float32)steps;
     var px: int32 = (int32)(((float32)cx + 0.5 + sin_of(a) * (float32)r) * (float32)s);
     var py: int32 = (int32)(((float32)cy + 0.5 + cos_of(a) * (float32)r) * (float32)s);
-    if (py < v->ph - SAND_BAR) { fill_rect(v, px, py, 2, 2, rgb(235, 235, 240)); }
+    if (py < v->ph - SAND_BAR) {
+      fill_rect(v, px, py, 2, 2, rgb(235, 235, 240));
+    }
   }
 }
 
+// taylor series, close enough for a brush outline
 fn sin_of(a: float32) -> float32 {
-  // a short series is plenty for a brush outline
   var x: float32 = a;
-  while (x > 3.14159265) { x = x - 6.2831853; }
-  while (x < -3.14159265) { x = x + 6.2831853; }
+  while (x > 3.14159265) {
+    x = x - 6.2831853;
+  }
+  while (x < -3.14159265) {
+    x = x + 6.2831853;
+  }
   var x2: float32 = x * x;
   return x * (1.0 - x2 / 6.0 * (1.0 - x2 / 20.0 * (1.0 - x2 / 42.0 * (1.0 - x2 / 72.0))));
 }
-fn cos_of(a: float32) -> float32 { return sin_of(a + 1.5707963); }
 
-// Draw the world, its glow, the palette bar and the brush.
+fn cos_of(a: float32) -> float32 {
+  return sin_of(a + 1.5707963);
+}
+
 export fn sand_draw(v: SandView*, chosen: uint32, bx: int32, by: int32, br: int32, show_brush: bool) {
   make_glow(v);
   v->frame = v->frame + (uint32)1;
+
   var job: SandView* = new SandView;
   *job = *v;
   parallel_range(&depth_cols, (rawptr)job, 0, (int64)v->wd->w, 32);
   parallel_range(&rows_body, (rawptr)job, 0, (int64)v->wd->h, 8);
   free((rawptr)job);
+
   palette(v, chosen);
-  if (show_brush) { brush(v, bx, by, br); }
+  if (show_brush) {
+    brush(v, bx, by, br);
+  }
 }
 
-// Save the picture as a binary PPM.
 export fn sand_save_ppm(v: SandView*, path: string) -> bool {
   var fd: int64 = file_open(path, FILE_WRITE | FILE_CREATE | FILE_TRUNCATE);
-  if (fd < 0) { return false; }
+  if (fd < 0) {
+    return false;
+  }
+
   var head: string = "P6\n{v->pw} {v->ph}\n255\n";
   var at: int64 = file_write_at(fd, head.chars, (int64)head.length, 0);
   var row: uint8* = (uint8*)malloc((int64)v->pw * 3);
   for y in 0..v->ph {
     for x in 0..v->pw {
       var o: int64 = ((int64)y * (int64)v->pw + (int64)x) * 4;
-      row[x * 3] = v->px[o]; row[x * 3 + 1] = v->px[o + 1]; row[x * 3 + 2] = v->px[o + 2];
+      row[x * 3] = v->px[o];
+      row[x * 3 + 1] = v->px[o + 1];
+      row[x * 3 + 2] = v->px[o + 2];
     }
     at = at + file_write_at(fd, row, (int64)v->pw * 3, at);
   }
+
   free((rawptr)row);
   file_close(fd);
   return true;
