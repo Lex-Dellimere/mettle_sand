@@ -4,6 +4,7 @@
 import "std/mem";
 import "std/parallel";
 import "std/file";
+import "std/math" as math;
 import "world.mettle";
 
 export const SAND_BAR: int32 = 44;
@@ -19,6 +20,7 @@ export struct SandView {
   gw: int32;
   gh: int32;
   depth: uint8*;       // liquid cells above each liquid cell
+  bar: uint32;         // material the palette bar was last drawn for
 }
 
 struct Rgb {
@@ -26,6 +28,16 @@ struct Rgb {
   g: int32;
   b: int32;
 }
+
+// how each material looks, by material number
+struct Look {
+  color: Rgb;
+  height: int32;       // out from the back wall, 0..255
+  bumps: int32;        // shade bits added to height
+  casts: int32;        // shadow on the wall, 0..100
+}
+
+var g_looks: Look[16];
 
 export fn sand_view_new(wd: SandWorld*, scale: int32) -> SandView* {
   var v: SandView* = new SandView;
@@ -39,6 +51,9 @@ export fn sand_view_new(wd: SandWorld*, scale: int32) -> SandView* {
   v->gh = (wd->h + 7) / 8;
   v->glow = (float32*)calloc((int64)v->gw * (int64)v->gh, 4);
   v->depth = (uint8*)calloc((int64)wd->w * (int64)wd->h, 1);
+  v->bar = (uint32)255;
+
+  init_looks();
   return v;
 }
 
@@ -88,38 +103,32 @@ export fn sand_name(m: uint32) -> string {
   return "AIR";
 }
 
+fn set_look(m: uint32, r: int32, g: int32, b: int32, height: int32, bumps: int32, casts: int32) {
+  var l: Look* = &g_looks[m];
+  l->color = rgb(r, g, b);
+  l->height = height;
+  l->bumps = bumps;
+  l->casts = casts;
+}
+
+fn init_looks() {
+  for k in 0..16 {
+    set_look((uint32)k, 22, 23, 26, 0, 0, 0);
+  }
+  set_look(SAND_SAND, 214, 182, 120, 150, 63, 100);
+  set_look(SAND_WATER, 52, 112, 170, 120, 0, 45);
+  set_look(SAND_STONE, 112, 110, 108, 200, 31, 100);
+  set_look(SAND_WOOD, 122, 82, 50, 190, 15, 100);
+  set_look(SAND_FIRE, 255, 170, 60, 0, 0, 0);
+  set_look(SAND_SMOKE, 70, 68, 72, 0, 0, 0);
+  set_look(SAND_OIL, 58, 44, 36, 120, 0, 45);
+  set_look(SAND_STEAM, 190, 196, 204, 0, 0, 0);
+  set_look(SAND_LAVA, 230, 90, 30, 130, 15, 45);
+  set_look(SAND_PLANT, 70, 140, 60, 160, 63, 100);
+}
+
 fn base(m: uint32) -> Rgb {
-  if (m == SAND_SAND) {
-    return rgb(214, 182, 120);
-  }
-  if (m == SAND_WATER) {
-    return rgb(52, 112, 170);
-  }
-  if (m == SAND_STONE) {
-    return rgb(112, 110, 108);
-  }
-  if (m == SAND_WOOD) {
-    return rgb(122, 82, 50);
-  }
-  if (m == SAND_FIRE) {
-    return rgb(255, 170, 60);
-  }
-  if (m == SAND_SMOKE) {
-    return rgb(70, 68, 72);
-  }
-  if (m == SAND_OIL) {
-    return rgb(58, 44, 36);
-  }
-  if (m == SAND_STEAM) {
-    return rgb(190, 196, 204);
-  }
-  if (m == SAND_LAVA) {
-    return rgb(230, 90, 30);
-  }
-  if (m == SAND_PLANT) {
-    return rgb(70, 140, 60);
-  }
-  return rgb(22, 23, 26);
+  return g_looks[m & (uint32)15].color;
 }
 
 fn clamp255(v: int32) -> int32 {
@@ -132,22 +141,16 @@ fn clamp255(v: int32) -> int32 {
   return v;
 }
 
-fn mix(a: int32, b: int32, t: int32) -> int32 {
-  return a + (b - a) * t / 255;
+// one RGBA pixel as a little endian uint32, e added to each channel
+fn packed(k: Rgb, e: int32) -> uint32 {
+  var r: uint32 = (uint32)clamp255(k.r + e);
+  var g: uint32 = (uint32)clamp255(k.g + e);
+  var b: uint32 = (uint32)clamp255(k.b + e);
+  return r | (g << 8) | (b << 16) | (uint32)0xFF000000;
 }
 
-fn sqrt_of(x: float32) -> float32 {
-  if (x <= 0.0) {
-    return 0.0;
-  }
-  var r: float32 = x;
-  if (r < 1.0) {
-    r = 1.0;
-  }
-  for k in 0..6 {
-    r = 0.5 * (r + x / r);
-  }
-  return r;
+fn mix(a: int32, b: int32, t: int32) -> int32 {
+  return a + (b - a) * t / 255;
 }
 
 fn scaled(k: Rgb, f: float32) -> Rgb {
@@ -157,29 +160,9 @@ fn scaled(k: Rgb, f: float32) -> Rgb {
   return rgb(r, g, b);
 }
 
-// how far each material sticks out from the back wall, 0..255
 fn height(c: uint32) -> int32 {
-  var m: uint32 = sand_mat(c);
-  var sh: int32 = (int32)sand_shade(c);
-  if (m == SAND_SAND) {
-    return 150 + (sh & 63);
-  }
-  if (m == SAND_STONE) {
-    return 200 + (sh & 31);
-  }
-  if (m == SAND_WOOD) {
-    return 190 + (sh & 15);
-  }
-  if (m == SAND_PLANT) {
-    return 160 + (sh & 63);
-  }
-  if (m == SAND_WATER || m == SAND_OIL) {
-    return 120;
-  }
-  if (m == SAND_LAVA) {
-    return 130 + (sh & 15);
-  }
-  return 0;
+  var l: Look* = &g_looks[sand_mat(c) & (uint32)15];
+  return l->height + ((int32)sand_shade(c) & l->bumps);
 }
 
 fn h_at(wd: SandWorld*, x: int32, y: int32) -> int32 {
@@ -189,15 +172,8 @@ fn h_at(wd: SandWorld*, x: int32, y: int32) -> int32 {
   return height(wd->cells[(int64)y * (int64)wd->w + (int64)x]);
 }
 
-// shadow strength on the back wall, 0..100
 fn casts(m: uint32) -> int32 {
-  if (m == SAND_SAND || m == SAND_STONE || m == SAND_WOOD || m == SAND_PLANT) {
-    return 100;
-  }
-  if (m == SAND_WATER || m == SAND_OIL || m == SAND_LAVA) {
-    return 45;
-  }
-  return 0;
+  return g_looks[m & (uint32)15].casts;
 }
 
 // light from the upper left on the height map. 1.0 is flat
@@ -206,7 +182,7 @@ fn lit(wd: SandWorld*, x: int32, y: int32) -> float32 {
   var hy: float32 = (float32)(h_at(wd, x, y + 1) - h_at(wd, x, y - 1)) / 140.0;
 
   // normal (-hx, -hy, 1) dot light (-0.5, -0.62, 0.6)
-  var d: float32 = (hx * 0.5 + hy * 0.62 + 0.6) / sqrt_of(hx * hx + hy * hy + 1.0);
+  var d: float32 = (hx * 0.5 + hy * 0.62 + 0.6) / math.f32_sqrt(hx * hx + hy * hy + 1.0);
   if (d < 0.0) {
     d = 0.0;
   }
@@ -395,50 +371,61 @@ fn make_glow(v: SandView*) {
   free((rawptr)tmp);
 }
 
-// bilinear between glow cells
-fn glow_at(v: SandView*, x: int32, y: int32) -> float32 {
-  var fx: float32 = ((float32)x + 0.5) / 8.0 - 0.5;
+// the glow at row y for every glow column, lerped between glow rows
+fn glow_row(v: SandView*, y: int32, out: float32*) {
   var fy: float32 = ((float32)y + 0.5) / 8.0 - 0.5;
-  if (fx < 0.0) {
-    fx = 0.0;
-  }
   if (fy < 0.0) {
     fy = 0.0;
   }
 
-  var x0: int32 = (int32)fx;
   var y0: int32 = (int32)fy;
-  var x1: int32 = x0 + 1;
   var y1: int32 = y0 + 1;
-  if (x1 >= v->gw) {
-    x1 = v->gw - 1;
-  }
   if (y1 >= v->gh) {
     y1 = v->gh - 1;
-  }
-  if (x0 >= v->gw) {
-    x0 = v->gw - 1;
   }
   if (y0 >= v->gh) {
     y0 = v->gh - 1;
   }
 
-  var tx: float32 = fx - (float32)x0;
   var ty: float32 = fy - (float32)y0;
-  var a: float32 = v->glow[(int64)y0 * (int64)v->gw + (int64)x0];
-  var b: float32 = v->glow[(int64)y0 * (int64)v->gw + (int64)x1];
-  var c: float32 = v->glow[(int64)y1 * (int64)v->gw + (int64)x0];
-  var d: float32 = v->glow[(int64)y1 * (int64)v->gw + (int64)x1];
-  return (a + (b - a) * tx) * (1.0 - ty) + (c + (d - c) * tx) * ty;
+  var top: float32* = &v->glow[(int64)y0 * (int64)v->gw];
+  var bottom: float32* = &v->glow[(int64)y1 * (int64)v->gw];
+  for gx in 0..v->gw {
+    out[gx] = top[gx] + (bottom[gx] - top[gx]) * ty;
+  }
+}
+
+// the glow at cell x, lerped along a row from glow_row
+fn glow_at(v: SandView*, row: float32*, x: int32) -> float32 {
+  var fx: float32 = ((float32)x + 0.5) / 8.0 - 0.5;
+  if (fx < 0.0) {
+    fx = 0.0;
+  }
+
+  var x0: int32 = (int32)fx;
+  var x1: int32 = x0 + 1;
+  if (x1 >= v->gw) {
+    x1 = v->gw - 1;
+  }
+  if (x0 >= v->gw) {
+    x0 = v->gw - 1;
+  }
+
+  var tx: float32 = fx - (float32)x0;
+  return row[x0] + (row[x1] - row[x0]) * tx;
 }
 
 fn rows_body(ctx: rawptr, lo: int64, hi: int64) -> int32 {
   var v: SandView* = (SandView*)ctx;
   var wd: SandWorld* = v->wd;
   var s: int32 = v->scale;
+  var out: uint32* = (uint32*)v->px;
+  var glow: float32* = (float32*)malloc((int64)v->gw * 4);
 
   for yy in lo..hi {
     var y: int32 = (int32)yy;
+    glow_row(v, y, glow);
+
     for x in 0..wd->w {
       var c: uint32 = wd->cells[(int64)y * (int64)wd->w + (int64)x];
       var k: Rgb = cell_color(v, c, x, y);
@@ -446,7 +433,7 @@ fn rows_body(ctx: rawptr, lo: int64, hi: int64) -> int32 {
 
       // warm light from fire and lava, stronger on the wall
       if (m != SAND_FIRE && m != SAND_LAVA) {
-        var g: float32 = glow_at(v, x, y);
+        var g: float32 = glow_at(v, glow, x);
         if (g > 0.0) {
           var amt: float32 = g * 0.05;
           if (m != SAND_EMPTY && m != SAND_SMOKE) {
@@ -461,26 +448,24 @@ fn rows_body(ctx: rawptr, lo: int64, hi: int64) -> int32 {
         }
       }
 
-      // solid blocks get a light top left pixel and a dark bottom right
-      var bump: bool = s > 1 && (m == SAND_SAND || m == SAND_STONE || m == SAND_WOOD || m == SAND_PLANT);
+      var flat: uint32 = packed(k, 0);
       for dy in 0..s {
-        var o: int64 = ((int64)(y * s + dy) * (int64)v->pw + (int64)(x * s)) * 4;
+        var o: int64 = (int64)(y * s + dy) * (int64)v->pw + (int64)(x * s);
         for dx in 0..s {
-          var e: int32 = 0;
-          if (bump && dx == 0 && dy == 0) {
-            e = 14;
-          } else if (bump && dx == s - 1 && dy == s - 1) {
-            e = -14;
-          }
-          v->px[o] = (uint8)clamp255(k.r + e);
-          v->px[o + 1] = (uint8)clamp255(k.g + e);
-          v->px[o + 2] = (uint8)clamp255(k.b + e);
-          v->px[o + 3] = (uint8)255;
-          o = o + 4;
+          out[o + (int64)dx] = flat;
         }
+      }
+
+      // solid blocks get a light top left pixel and a dark bottom right
+      if (s > 1 && (m == SAND_SAND || m == SAND_STONE || m == SAND_WOOD || m == SAND_PLANT)) {
+        var o: int64 = (int64)(y * s) * (int64)v->pw + (int64)(x * s);
+        out[o] = packed(k, 14);
+        out[o + (int64)(s - 1) * (int64)v->pw + (int64)(s - 1)] = packed(k, -14);
       }
     }
   }
+
+  free((rawptr)glow);
   return 0;
 }
 
@@ -598,29 +583,13 @@ fn brush(v: SandView*, cx: int32, cy: int32, r: int32) {
   var steps: int32 = 24 + r * 8;
   for i in 0..steps {
     var a: float32 = 6.2831853 * (float32)i / (float32)steps;
-    var px: int32 = (int32)(((float32)cx + 0.5 + sin_of(a) * (float32)r) * (float32)s);
-    var py: int32 = (int32)(((float32)cy + 0.5 + cos_of(a) * (float32)r) * (float32)s);
-    if (py < v->ph - SAND_BAR) {
+    var px: int32 = (int32)(((float32)cx + 0.5 + (float32)math.sin((float64)a) * (float32)r) * (float32)s);
+    var py: int32 = (int32)(((float32)cy + 0.5 + (float32)math.cos((float64)a) * (float32)r) * (float32)s);
+    // stay off the bar, which is only redrawn when the material changes
+    if (py + 2 <= v->ph - SAND_BAR) {
       fill_rect(v, px, py, 2, 2, rgb(235, 235, 240));
     }
   }
-}
-
-// taylor series, close enough for a brush outline
-fn sin_of(a: float32) -> float32 {
-  var x: float32 = a;
-  while (x > 3.14159265) {
-    x = x - 6.2831853;
-  }
-  while (x < -3.14159265) {
-    x = x + 6.2831853;
-  }
-  var x2: float32 = x * x;
-  return x * (1.0 - x2 / 6.0 * (1.0 - x2 / 20.0 * (1.0 - x2 / 42.0 * (1.0 - x2 / 72.0))));
-}
-
-fn cos_of(a: float32) -> float32 {
-  return sin_of(a + 1.5707963);
 }
 
 export fn sand_draw(v: SandView*, chosen: uint32, bx: int32, by: int32, br: int32, show_brush: bool) {
@@ -633,7 +602,10 @@ export fn sand_draw(v: SandView*, chosen: uint32, bx: int32, by: int32, br: int3
   parallel_range(&rows_body, (rawptr)job, 0, (int64)v->wd->h, 8);
   free((rawptr)job);
 
-  palette(v, chosen);
+  if (v->bar != chosen) {
+    palette(v, chosen);
+    v->bar = chosen;
+  }
   if (show_brush) {
     brush(v, bx, by, br);
   }

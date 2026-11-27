@@ -12,6 +12,7 @@
 import "std/io";
 import "std/mem";
 import "std/conv";
+import "std/math" as m;
 import "std/parallel";
 import "window/window";
 import "world.mettle";
@@ -57,17 +58,6 @@ fn now_ms() -> float64 {
 fn fixed1(v: float64) -> string {
   var t: int64 = (int64)(v * 10.0 + 0.5);
   return "{t / 10}.{t % 10}";
-}
-
-fn sin_like(a: float32) -> float32 {
-  var x: float32 = a;
-  while (x > 3.14159265) {
-    x = x - 6.2831853;
-  }
-  while (x < -3.14159265) {
-    x = x + 6.2831853;
-  }
-  return x * (1.0 - x * x / 6.0 * (1.0 - x * x / 20.0 * (1.0 - x * x / 42.0)));
 }
 
 // powders and liquids pour as grains
@@ -172,7 +162,7 @@ fn script_cursor(w: int32, h: int32, step: int32, c: Cursor*) -> bool {
   // sand swept along the top
   if (step < 260) {
     c->m = SAND_SAND;
-    c->x = (int32)((float32)w * (0.25 + 0.15 * sin_like(t * 0.03)));
+    c->x = (int32)((float32)w * (0.25 + 0.15 * (float32)m.sin((float64)(t * 0.03))));
     c->y = h / 6;
     return true;
   }
