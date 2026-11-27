@@ -1,6 +1,3 @@
-// draws the world into an RGBA buffer, a row per core,
-// with the palette bar under it
-
 import "std/mem";
 import "std/parallel";
 import "std/file";
@@ -11,16 +8,16 @@ export const SAND_BAR: int32 = 44;
 
 export struct SandView {
   wd: SandWorld*;
-  px: uint8*;          // RGBA, w * scale by h * scale + SAND_BAR
+  px: uint8*;
   scale: int32;
   pw: int32;
   ph: int32;
   frame: uint32;
-  glow: float32*;      // fire and lava light, one per 8x8 cells
+  glow: float32*;      // one per 8x8 cells
   gw: int32;
   gh: int32;
-  depth: uint8*;       // liquid cells above each liquid cell
-  bar: uint32;         // material the palette bar was last drawn for
+  depth: uint8*;       // liquid cells above
+  bar: uint32;         // material the bar shows
 }
 
 struct Rgb {
@@ -29,12 +26,11 @@ struct Rgb {
   b: int32;
 }
 
-// how each material looks, by material number
 struct Look {
   color: Rgb;
-  height: int32;       // out from the back wall, 0..255
+  height: int32;       // 0..255 out from the wall
   bumps: int32;        // shade bits added to height
-  casts: int32;        // shadow on the wall, 0..100
+  casts: int32;        // 0..100
 }
 
 var g_looks: Look[16];
@@ -141,7 +137,7 @@ fn clamp255(v: int32) -> int32 {
   return v;
 }
 
-// one RGBA pixel as a little endian uint32, e added to each channel
+// RGBA as a little endian uint32
 fn packed(k: Rgb, e: int32) -> uint32 {
   var r: uint32 = (uint32)clamp255(k.r + e);
   var g: uint32 = (uint32)clamp255(k.g + e);
@@ -176,7 +172,7 @@ fn casts(m: uint32) -> int32 {
   return g_looks[m & (uint32)15].casts;
 }
 
-// light from the upper left on the height map. 1.0 is flat
+// 1.0 is flat
 fn lit(wd: SandWorld*, x: int32, y: int32) -> float32 {
   var hx: float32 = (float32)(h_at(wd, x + 1, y) - h_at(wd, x - 1, y)) / 140.0;
   var hy: float32 = (float32)(h_at(wd, x, y + 1) - h_at(wd, x, y - 1)) / 140.0;
@@ -189,7 +185,7 @@ fn lit(wd: SandWorld*, x: int32, y: int32) -> float32 {
   return 0.42 + 0.97 * d;
 }
 
-// anything up and left within 6 cells shades the wall, nearer is darker
+// shadow from anything up and left within 6 cells
 fn shadow(wd: SandWorld*, x: int32, y: int32) -> float32 {
   var dark: float32 = 0.0;
   for k in 1..7 {
@@ -209,7 +205,6 @@ fn shadow(wd: SandWorld*, x: int32, y: int32) -> float32 {
   return dark;
 }
 
-// grey plaster, a little darker toward the bottom
 fn wall(x: int32, y: int32, h: int32) -> Rgb {
   var n: uint32 = (uint32)x * (uint32)0x9E3779B1 + (uint32)y * (uint32)0x85EBCA77;
   n = n ^ (n >> 15);
@@ -234,9 +229,15 @@ fn cell_color(v: SandView*, c: uint32, x: int32, y: int32) -> Rgb {
   }
 
   if (m == SAND_LAVA) {
-    // bands that crawl with the frame count, brighter on top
-    var f: int32 = (int32)((((uint32)x * (uint32)7 + (uint32)y * (uint32)13 + v->frame) / (uint32)3 + (uint32)sh) & (uint32)63);
-    var top: bool = y > 0 && sand_mat(wd->cells[(int64)(y - 1) * (int64)wd->w + (int64)x]) != SAND_LAVA;
+    // bands that crawl, brighter on top
+    var band: uint32 = (uint32)x * (uint32)7 + (uint32)y * (uint32)13 + v->frame;
+    var f: int32 = (int32)((band / (uint32)3 + (uint32)sh) & (uint32)63);
+
+    var top: bool = false;
+    if (y > 0) {
+      var up: int64 = (int64)(y - 1) * (int64)wd->w + (int64)x;
+      top = sand_mat(wd->cells[up]) != SAND_LAVA;
+    }
     if (top) {
       return rgb(255, clamp255(170 + f), 80);
     }
@@ -268,7 +269,9 @@ fn cell_color(v: SandView*, c: uint32, x: int32, y: int32) -> Rgb {
       deep = rgb(36, 26, 20);
     }
     var t: int32 = d * 255 / 120;
-    var col: Rgb = rgb(mix(shallow.r, deep.r, t), mix(shallow.g, deep.g, t), mix(shallow.b, deep.b, t));
+    var col: Rgb = rgb(mix(shallow.r, deep.r, t),
+                       mix(shallow.g, deep.g, t),
+                       mix(shallow.b, deep.b, t));
 
     // the surface
     if (d <= 1) {
@@ -282,7 +285,6 @@ fn cell_color(v: SandView*, c: uint32, x: int32, y: int32) -> Rgb {
   return scaled(tinted, lit(wd, x, y));
 }
 
-// liquid cells above each liquid cell, for darker deep water
 fn depth_cols(ctx: rawptr, lo: int64, hi: int64) -> int32 {
   var v: SandView* = (SandView*)ctx;
   var wd: SandWorld* = v->wd;
@@ -310,7 +312,6 @@ fn depth_cols(ctx: rawptr, lo: int64, hi: int64) -> int32 {
   return 0;
 }
 
-// fire and lava cells per 8x8 block
 fn glow_rows(ctx: rawptr, lo: int64, hi: int64) -> int32 {
   var v: SandView* = (SandView*)ctx;
   var wd: SandWorld* = v->wd;
@@ -340,7 +341,7 @@ fn glow_rows(ctx: rawptr, lo: int64, hi: int64) -> int32 {
   return 0;
 }
 
-// count, then blur 3 times so the light spreads
+// blur 3 times so the light spreads
 fn make_glow(v: SandView*) {
   var n: int64 = (int64)v->gw * (int64)v->gh;
   var job: SandView* = new SandView;
@@ -371,7 +372,6 @@ fn make_glow(v: SandView*) {
   free((rawptr)tmp);
 }
 
-// the glow at row y for every glow column, lerped between glow rows
 fn glow_row(v: SandView*, y: int32, out: float32*) {
   var fy: float32 = ((float32)y + 0.5) / 8.0 - 0.5;
   if (fy < 0.0) {
@@ -395,7 +395,6 @@ fn glow_row(v: SandView*, y: int32, out: float32*) {
   }
 }
 
-// the glow at cell x, lerped along a row from glow_row
 fn glow_at(v: SandView*, row: float32*, x: int32) -> float32 {
   var fx: float32 = ((float32)x + 0.5) / 8.0 - 0.5;
   if (fx < 0.0) {
@@ -431,7 +430,7 @@ fn rows_body(ctx: rawptr, lo: int64, hi: int64) -> int32 {
       var k: Rgb = cell_color(v, c, x, y);
       var m: uint32 = sand_mat(c);
 
-      // warm light from fire and lava, stronger on the wall
+      // warm light, stronger on the wall
       if (m != SAND_FIRE && m != SAND_LAVA) {
         var g: float32 = glow_at(v, glow, x);
         if (g > 0.0) {
@@ -456,7 +455,7 @@ fn rows_body(ctx: rawptr, lo: int64, hi: int64) -> int32 {
         }
       }
 
-      // solid blocks get a light top left pixel and a dark bottom right
+      // light top left, dark bottom right
       if (s > 1 && (m == SAND_SAND || m == SAND_STONE || m == SAND_WOOD || m == SAND_PLANT)) {
         var o: int64 = (int64)(y * s) * (int64)v->pw + (int64)(x * s);
         out[o] = packed(k, 14);
@@ -469,7 +468,7 @@ fn rows_body(ctx: rawptr, lo: int64, hi: int64) -> int32 {
   return 0;
 }
 
-// 3x5 font, 3 bits a row from the top, high bit on the left
+// 3x5 font, 3 bits a row, high bit left
 fn glyph(ch: uint8) -> int32 {
   var c: int32 = (int32)ch;
   if (c >= 97 && c <= 122) {
@@ -577,22 +576,24 @@ fn palette(v: SandView*, chosen: uint32) {
   }
 }
 
-// a ring around cell (cx, cy), r cells across
 fn brush(v: SandView*, cx: int32, cy: int32, r: int32) {
   var s: int32 = v->scale;
   var steps: int32 = 24 + r * 8;
   for i in 0..steps {
     var a: float32 = 6.2831853 * (float32)i / (float32)steps;
-    var px: int32 = (int32)(((float32)cx + 0.5 + (float32)math.sin((float64)a) * (float32)r) * (float32)s);
-    var py: int32 = (int32)(((float32)cy + 0.5 + (float32)math.cos((float64)a) * (float32)r) * (float32)s);
-    // stay off the bar, which is only redrawn when the material changes
+    var ox: float32 = (float32)math.sin((float64)a) * (float32)r;
+    var oy: float32 = (float32)math.cos((float64)a) * (float32)r;
+    var px: int32 = (int32)(((float32)cx + 0.5 + ox) * (float32)s);
+    var py: int32 = (int32)(((float32)cy + 0.5 + oy) * (float32)s);
+    // keep off the bar, it isn't redrawn
     if (py + 2 <= v->ph - SAND_BAR) {
       fill_rect(v, px, py, 2, 2, rgb(235, 235, 240));
     }
   }
 }
 
-export fn sand_draw(v: SandView*, chosen: uint32, bx: int32, by: int32, br: int32, show_brush: bool) {
+export fn sand_draw(v: SandView*, chosen: uint32,
+                    bx: int32, by: int32, br: int32, show_brush: bool) {
   make_glow(v);
   v->frame = v->frame + (uint32)1;
 

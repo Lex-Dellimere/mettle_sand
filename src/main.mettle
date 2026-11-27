@@ -1,14 +1,3 @@
-// falling sand on every core, drawn with window_blit
-//
-//   sand                          640x360, each cell 2x2 pixels
-//   sand --size 1920x1080 --scale 1
-//   sand --demo                   start from the demo scene
-//   sand --headless out.ppm --demo --steps 900 [--record DIR]
-//   sand --bench 600 [--rain]     one core against all cores
-//
-// keys: 1..9 and 0 pick a material, wheel or [ ] sizes the brush, left paints,
-// right erases, Space pauses, C clears, D loads the demo, Escape quits.
-
 import "std/io";
 import "std/mem";
 import "std/conv";
@@ -26,7 +15,6 @@ struct Cursor {
   r: int32;
 }
 
-// reads digits from c at *i
 fn digits(c: cstring, i: int32*) -> int32 {
   var v: int32 = 0;
   while (c[*i] >= (uint8)48 && c[*i] <= (uint8)57) {
@@ -60,7 +48,6 @@ fn fixed1(v: float64) -> string {
   return "{t / 10}.{t % 10}";
 }
 
-// powders and liquids pour as grains
 fn brush_fill(m: uint32) -> uint32 {
   if (m == SAND_SAND || m == SAND_WATER || m == SAND_OIL || m == SAND_LAVA) {
     return 700;
@@ -71,7 +58,6 @@ fn brush_fill(m: uint32) -> uint32 {
   return 1024;
 }
 
-// top two thirds half full of sand
 fn fill_rain(wd: SandWorld*) {
   var s: uint32 = 12345;
   for y in 0..wd->h * 2 / 3 {
@@ -105,7 +91,6 @@ fn bench_run(wd: SandWorld*, steps: int32, rain: bool) -> float64 {
   return now_ms() - t0;
 }
 
-// one core, then all cores, and both must end the same
 fn bench(w: int32, h: int32, steps: int32, rain: bool) -> int32 {
   var a: SandWorld* = bench_world(w, h, rain);
   var b: SandWorld* = bench_world(w, h, rain);
@@ -154,12 +139,11 @@ fn frame_path(dir: string, i: int32) -> string {
   return dir + "/" + n + ".ppm";
 }
 
-// a scripted mouse for --headless on an empty world. false when not pressed
+// a fake mouse for --headless
 fn script_cursor(w: int32, h: int32, step: int32, c: Cursor*) -> bool {
   var t: float32 = (float32)step;
   c->r = 10;
 
-  // sand swept along the top
   if (step < 260) {
     c->m = SAND_SAND;
     c->x = (int32)((float32)w * (0.25 + 0.15 * (float32)m.sin((float64)(t * 0.03))));
@@ -170,7 +154,6 @@ fn script_cursor(w: int32, h: int32, step: int32, c: Cursor*) -> bool {
     return false;
   }
 
-  // a stone shelf, left to right
   if (step < 420) {
     c->m = SAND_STONE;
     c->r = 3;
@@ -179,7 +162,6 @@ fn script_cursor(w: int32, h: int32, step: int32, c: Cursor*) -> bool {
     return true;
   }
 
-  // water, then oil, onto the shelf
   if (step < 720) {
     c->m = SAND_WATER;
     if (step >= 640) {
@@ -200,7 +182,6 @@ fn script_cursor(w: int32, h: int32, step: int32, c: Cursor*) -> bool {
     return true;
   }
 
-  // light the oil
   if (step >= 960 && step < 975) {
     c->m = SAND_FIRE;
     c->r = 6;
@@ -211,7 +192,8 @@ fn script_cursor(w: int32, h: int32, step: int32, c: Cursor*) -> bool {
   return false;
 }
 
-fn headless(w: int32, h: int32, scale: int32, out: string, steps: int32, record: string, every: int32, empty: bool) -> int32 {
+fn headless(w: int32, h: int32, scale: int32, out: string,
+            steps: int32, record: string, every: int32, empty: bool) -> int32 {
   var wd: SandWorld* = sand_world_new(w, h);
   if (!empty) {
     sand_scene_demo(wd);
@@ -259,7 +241,7 @@ fn headless(w: int32, h: int32, scale: int32, out: string, steps: int32, record:
   return 0;
 }
 
-// which palette swatch is under x, or 0
+// 0 when no swatch is under x
 fn palette_hit(x: float64) -> uint32 {
   var left: int32 = 10;
   var hit: uint32 = 0;
@@ -454,7 +436,10 @@ fn main(argc: int32, argv: cstring*) -> int32 {
       var fps: int32 = (int32)((float64)frames * 1000.0 / (t - last_title));
       var per: float64 = sim_ms / (float64)frames;
       var total: int32 = wd->cw * wd->ch;
-      var title: string = "Sand  {sand_name(chosen)}  brush {radius}  {fps} fps  step {fixed1(per)} ms  draw {fixed1(draw_ms / (float64)frames)} ms  show {fixed1(blit_ms / (float64)frames)} ms  chunks awake {wd->awake_count}/{total}";
+      var n: float64 = (float64)frames;
+      var title: string = "Sand  {sand_name(chosen)}  brush {radius}  {fps} fps";
+      title = title + "  step {fixed1(per)} ms  draw {fixed1(draw_ms / n)} ms";
+      title = title + "  show {fixed1(blit_ms / n)} ms  chunks awake {wd->awake_count}/{total}";
       window_set_title(win, title);
       println(title);
       frames = 0;

@@ -1,5 +1,3 @@
-// checks that sand falls, nothing is lost, threads agree and liquids layer
-
 import "std/io";
 import "std/mem";
 import "../src/world.mettle";
@@ -12,7 +10,6 @@ fn fail(what: string) {
   g_fail = g_fail + 1;
 }
 
-// sand poured in mid air the way a mouse does
 fn pour(wd: SandWorld*, i: int32) {
   var x: int32 = 40 + (i * 37) % 560;
   var y: int32 = 30 + (i * 13) % 200;
@@ -74,7 +71,7 @@ fn same_on_all_cores() {
   sand_world_free(b);
 }
 
-// oil, sand and water stacked in a column must settle as sand, water, oil
+// settles to sand, water, oil from the bottom up
 fn layers() {
   var wd: SandWorld* = sand_world_new(64, 128);
   for y in 0..128 {
@@ -136,8 +133,7 @@ fn layers() {
   sand_world_free(wd);
 }
 
-// a few waits are fine when a neighbour took the gap first,
-// a stream that waits at every chunk edge is not
+// some waits are fine, a stall at every chunk edge is not
 fn waits_while_pouring() -> int32 {
   var wd: SandWorld* = sand_world_new(640, 360);
   var before: uint32* = (uint32*)malloc(640 * 360 * 4);
@@ -174,7 +170,6 @@ fn waits_while_pouring() -> int32 {
   return waits;
 }
 
-// a grain over empty space must move within three steps
 fn stuck_while_pouring() {
   var wd: SandWorld* = sand_world_new(640, 360);
   var before: uint32* = (uint32*)malloc(640 * 360 * 4);
@@ -208,7 +203,8 @@ fn stuck_while_pouring() {
   }
 
   if (stuck > 0) {
-    fail("{stuck} grains stayed still over empty space for three steps while pouring (last at step {worst_step})");
+    var last: string = "(last at step {worst_step})";
+    fail("{stuck} grains stayed still over empty space for three steps while pouring {last}");
   } else {
     println("while pouring: every grain over empty space moved");
   }
@@ -216,7 +212,6 @@ fn stuck_while_pouring() {
   sand_world_free(wd);
 }
 
-// after pouring and settling, no grain hangs over empty space
 fn nothing_hangs() {
   var wd: SandWorld* = sand_world_new(640, 360);
   for i in 0..3000 {
@@ -230,7 +225,9 @@ fn nothing_hangs() {
   var hanging: int32 = 0;
   for y in 0..359 {
     for x in 0..640 {
-      if (sand_mat(sand_get(wd, x, y)) == SAND_SAND && sand_mat(sand_get(wd, x, y + 1)) == SAND_EMPTY) {
+      var here: uint32 = sand_mat(sand_get(wd, x, y));
+      var below: uint32 = sand_mat(sand_get(wd, x, y + 1));
+      if (here == SAND_SAND && below == SAND_EMPTY) {
         hanging = hanging + 1;
       }
     }

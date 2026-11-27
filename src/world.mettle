@@ -1,9 +1,5 @@
-// the sand grid, one uint32 per cell.
-// bits 0..7 material, 8..15 shade, 16..23 life, 24..31 step stamp.
-//
-// the grid is cut into 64x64 chunks and a step runs in four passes. each pass
-// takes one corner of every 2x2 block of chunks, so threads never share a cell.
-// chunks where nothing changed sleep until a neighbour wakes them.
+// cell bits 0..7 material, 8..15 shade, 16..23 life, 24..31 step
+// each pass runs one corner of every 2x2 block of chunks
 
 import "std/mem";
 import "std/parallel";
@@ -29,8 +25,8 @@ export struct SandWorld {
   cells: uint32*;
   cw: int32;
   ch: int32;
-  awake: uint8*;      // chunks to run this step
-  next: uint8*;       // chunks to run next step
+  awake: uint8*;      // this step
+  next: uint8*;       // next step
   list: int32*;
   nlist: int32;
   step: uint32;
@@ -38,7 +34,7 @@ export struct SandWorld {
   awake_count: int32;
 }
 
-// a copy of what one pass needs, so threads never write the world itself
+// a copy for the threads
 struct SandJob {
   w: int32;
   h: int32;
@@ -48,12 +44,11 @@ struct SandJob {
   next: uint8*;
   list: int32*;
   step: uint32;
-  py: int32;          // 1 when this pass runs the odd chunk rows
+  py: int32;          // 1 on odd chunk rows
 }
 
 const STAMP_SHIFT: uint32 = 24;
 
-// sand and liquids fall up to this many cells a step
 const MAX_FALL: uint32 = 6;
 
 export fn sand_mat(c: uint32) -> uint32 {
@@ -72,7 +67,7 @@ fn with_life(c: uint32, l: uint32) -> uint32 {
   return (c & (uint32)0xFF00FFFF) | ((l & (uint32)255) << 16);
 }
 
-// a stamped cell has moved this step and won't move again
+// stamped cells already moved this step
 fn stamped(wd: SandJob*, c: uint32) -> uint32 {
   return (c & (uint32)0x00FFFFFF) | ((wd->step & (uint32)255) << STAMP_SHIFT);
 }
@@ -141,7 +136,6 @@ fn hash32(v: uint32) -> uint32 {
   return x;
 }
 
-// fire, smoke and steam get a random life
 export fn sand_make(m: uint32, seed: uint32) -> uint32 {
   var r: uint32 = hash32(seed);
   var c: uint32 = m | ((r & (uint32)255) << 8);
@@ -185,7 +179,7 @@ export fn sand_world_free(wd: SandWorld*) {
   free((rawptr)wd);
 }
 
-// wake the chunk at (x, y), and its neighbours when (x, y) is near an edge
+// and its neighbours near an edge
 fn wake(next: uint8*, cw: int32, ch: int32, x: int32, y: int32) {
   var cx: int32 = x / SAND_CHUNK;
   var cy: int32 = y / SAND_CHUNK;
@@ -235,8 +229,9 @@ export fn sand_set(wd: SandWorld*, x: int32, y: int32, c: uint32) {
   wake(wd->next, wd->cw, wd->ch, x, y);
 }
 
-// fill is out of 1024, so poured sand looks like grains. SAND_EMPTY erases.
-export fn sand_paint(wd: SandWorld*, cx: int32, cy: int32, r: int32, m: uint32, fill: uint32, seed: uint32) {
+// fill is out of 1024
+export fn sand_paint(wd: SandWorld*, cx: int32, cy: int32, r: int32,
+                     m: uint32, fill: uint32, seed: uint32) {
   var s: uint32 = hash32(seed);
 
   for y in cy - r..cy + r + 1 {
@@ -268,7 +263,7 @@ fn inside(wd: SandJob*, x: int32, y: int32) -> bool {
   return x >= 0 && y >= 0 && x < wd->w && y < wd->h;
 }
 
-// dy is 1 going down, -1 going up, 0 sideways
+// dy 1 down, -1 up, 0 sideways
 fn can_enter(a: uint32, b: uint32, dy: int32) -> bool {
   if (solid(b)) {
     return false;
@@ -310,16 +305,15 @@ fn put(wd: SandJob*, x: int32, y: int32, c: uint32) {
   touch(wd, x, y);
 }
 
-// is row y in a chunk that runs later this step
 fn later(wd: SandJob*, y: int32) -> bool {
   return wd->py == 0 && ((y / SAND_CHUNK) & 1) == 1;
 }
 
-// life holds how far the cell fell last step, so falls speed up
+// life is last step's fall, so falls speed up
 fn fall(wd: SandJob*, x: int32, y: int32, s: uint32*, depth: int32) -> bool {
   var i: int64 = idx(wd, x, y);
 
-  // a grain below in a later chunk moves first, so streams don't stall at chunk edges
+  // the grain below goes first, or streams stall at chunk edges
   if (depth < 6 && y + 1 < wd->h && later(wd, y + 1)) {
     var j: int64 = idx(wd, x, y + 1);
     var b: uint32 = wd->cells[j];
@@ -381,7 +375,6 @@ fn flow(wd: SandJob*, x: int32, y: int32, spread: int32, s: uint32*, depth: int3
   }
   var me: uint32 = sand_mat(wd->cells[idx(wd, x, y)]);
 
-  // run as far as it can one way, else the other
   for turn in 0..2 {
     var far: int32 = 0;
     for k in 1..spread + 1 {
@@ -419,7 +412,6 @@ fn rise(wd: SandJob*, x: int32, y: int32, s: uint32*) {
   try_move(wd, x, y, x + d, y);
 }
 
-// a random one of the 8 cells around
 fn neighbour(s: uint32*, dx: int32*, dy: int32*) {
   var k: uint32 = rnd(s) % (uint32)8;
   if (k >= (uint32)4) {
@@ -517,14 +509,13 @@ fn lava(wd: SandJob*, x: int32, y: int32, s: uint32*) {
     }
   }
 
-  // lava glows, so its chunk stays awake
+  // lava glows, so keep its chunk awake
   touch(wd, x, y);
   if (chance(s, 300)) {
     flow(wd, x, y, 1, s, 6);
   }
 }
 
-// plants grow into water
 fn plant(wd: SandJob*, x: int32, y: int32, s: uint32*) {
   if (!chance(s, 60)) {
     return;
@@ -567,7 +558,7 @@ fn update_cell(wd: SandJob*, x: int32, y: int32, s: uint32*, depth: int32) {
   }
 }
 
-// bottom row first, alternating left and right each row
+// bottom up, each row the other way
 fn update_chunk(wd: SandJob*, ci: int32) {
   var cx: int32 = ci % wd->cw;
   var cy: int32 = ci / wd->cw;
@@ -582,7 +573,7 @@ fn update_chunk(wd: SandJob*, ci: int32) {
     y1 = wd->h;
   }
 
-  // seeded by step and chunk, so one thread and sixteen agree
+  // the same on one thread or sixteen
   var s: uint32 = hash32(wd->step * (uint32)0x9E3779B1 ^ (uint32)ci * (uint32)0x85EBCA77);
 
   var y: int32 = y1 - 1;
@@ -663,7 +654,7 @@ export fn sand_step(wd: SandWorld*) {
     free((rawptr)job);
   }
 
-  // stamp 0 means never moved, so skip it
+  // stamp 0 means never moved
   wd->step = wd->step + (uint32)1;
   if ((wd->step & (uint32)255) == (uint32)0) {
     wd->step = wd->step + (uint32)1;
